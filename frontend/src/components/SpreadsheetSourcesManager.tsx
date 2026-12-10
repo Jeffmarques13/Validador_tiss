@@ -9,6 +9,7 @@ import {
 } from 'lucide-react';
 import { apiRequest } from '../api/client';
 import { useAuth } from '../context/AuthContext';
+import { FolderFileBrowserModal } from './FolderFileBrowserModal';
 
 interface SpreadsheetSourceItem {
   id: string;
@@ -66,6 +67,7 @@ export const SpreadsheetSourcesManager: React.FC = () => {
   const [operatorAns, setOperatorAns] = useState('');
   const [defaultTable, setDefaultTable] = useState('*');
   const [pathInput, setPathInput] = useState('');
+  const [browserOpen, setBrowserOpen] = useState(false);
 
   const [inspecting, setInspecting] = useState(false);
   const [preview, setPreview] = useState<InspectResult | null>(null);
@@ -98,11 +100,13 @@ export const SpreadsheetSourcesManager: React.FC = () => {
   }, [loadSources]);
 
   const runInspect = async (overrides?: {
+    pathOverride?: string;
     sheet?: string;
     header?: number | '';
     sampleFile?: string;
   }) => {
-    if (!pathInput.trim()) {
+    const targetPath = (overrides?.pathOverride ?? pathInput).trim();
+    if (!targetPath) {
       setError('Informe o caminho completo da pasta ou arquivo Excel/CSV.');
       return;
     }
@@ -115,7 +119,7 @@ export const SpreadsheetSourcesManager: React.FC = () => {
       const res = await apiRequest<InspectResult>('/api/catalog/custom-codes/sources/inspect', {
         method: 'POST',
         body: JSON.stringify({
-          path: pathInput.trim(),
+          path: targetPath,
           sample_file_name: overrides?.sampleFile || undefined,
           sheet_name: targetSheet || undefined,
           header_row_index: targetHeader ? Number(targetHeader) : undefined,
@@ -279,14 +283,24 @@ export const SpreadsheetSourcesManager: React.FC = () => {
                 <label className="block text-[11px] font-semibold uppercase text-slate-600 mb-1">
                   Caminho da Pasta ou Arquivo Excel / CSV no Computador ou Rede *
                 </label>
-                <input
-                  type="text"
-                  required
-                  value={pathInput}
-                  onChange={(e) => setPathInput(e.target.value)}
-                  placeholder="Ex: C:\Tabelas_Operadoras\ECONOMUS ou C:\Tabelas\cabesp_2026.xlsx"
-                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-mono"
-                />
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    required
+                    value={pathInput}
+                    onChange={(e) => setPathInput(e.target.value)}
+                    placeholder="Clique em Procurar ou cole o caminho (ex: C:\Tabelas_Operadoras\CABESP)"
+                    className="flex-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-mono"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setBrowserOpen(true)}
+                    className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 px-3 py-1.5 text-xs font-semibold text-slate-700 shadow-sm"
+                  >
+                    <FolderOpen className="h-4 w-4 text-brand-700" />
+                    Procurar...
+                  </button>
+                </div>
               </div>
 
               <div className="md:col-span-2 flex items-end gap-2">
@@ -557,6 +571,16 @@ export const SpreadsheetSourcesManager: React.FC = () => {
           </div>
         )}
       </div>
+
+      <FolderFileBrowserModal
+        open={browserOpen}
+        initialPath={pathInput}
+        onClose={() => setBrowserOpen(false)}
+        onSelect={(chosenPath) => {
+          setPathInput(chosenPath);
+          void runInspect({ pathOverride: chosenPath, sheet: '', header: '' });
+        }}
+      />
     </section>
   );
 };

@@ -102,6 +102,24 @@ def test_direct_folder_excel_auto_layout_detection_and_ondemand_validation(
     wb.save(excel_path)
     wb.close()
 
+    # 0. Browse directory visually via /sources/browse
+    browse = client.get(
+        "/api/catalog/custom-codes/sources/browse",
+        headers=admin_headers,
+        params={"path": str(tmp_path)},
+    )
+    assert browse.status_code == 200, browse.text
+    bjson = browse.json()
+    assert any(d["name"] == "tabelas_operadora_326305" for d in bjson["directories"])
+
+    browse_inner = client.get(
+        "/api/catalog/custom-codes/sources/browse",
+        headers=admin_headers,
+        params={"path": str(op_folder)},
+    )
+    assert browse_inner.status_code == 200
+    assert any(f["name"] == "Tabela_Especial_Operadora.xlsx" for f in browse_inner.json()["files"])
+
     # 1. Inspect folder & auto-detect layout
     insp = client.post(
         "/api/catalog/custom-codes/sources/inspect",

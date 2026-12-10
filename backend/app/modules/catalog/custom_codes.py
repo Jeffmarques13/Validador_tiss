@@ -2,8 +2,11 @@ from __future__ import annotations
 
 import csv
 import io
+import os
+import string
 import unicodedata
 from datetime import date, datetime
+from pathlib import Path
 from typing import List, Optional
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile, status
@@ -17,6 +20,7 @@ from app.db.session import get_db
 from app.modules.audit_lgpd.service import record_audit_event
 from app.modules.auth.dependencies import get_client_ip, get_current_user, require_roles
 from app.modules.catalog.spreadsheet_engine import (
+    SUPPORTED_EXTENSIONS,
     clean_code_value,
     detect_layout_from_rows,
     inspect_spreadsheet_path,
@@ -474,6 +478,97 @@ class SpreadsheetSourceRead(BaseModel):
     created_at: datetime
     path_available: bool = False
     files_count: int = 0
+
+
+@router.get("/sources/browse")
+def browse_filesystem_for_spreadsheets(
+    path: Optional[str] = Query(None, description="Diretório a listar; se vazio, abre Documentos/Home e lista unidades"),
+    _user: User = Depends(require_roles("ADMIN", "AUDITOR", "FATURISTA")),
+) -> dict:
+    """List accessible subdirectories and supported spreadsheet files (.xlsx, .xls, .csv, .txt) for visual folder picking."""
+    # Quick shortcuts & drives
+    shortcuts: list[dict[str, str]] = []
+    home = Path.home()
+    for label, candidate in (
+        ("Documentos", home / "Documents"),
+        ("Área de Trabalho", home / "Desktop"),
+        ("Downloads", home / "Downloads"),
+        ("Pasta do Usuário", home),
+    ):
+        if candidate.exists() and candidate.is_dir():
+            shortcuts.append({"label": label, "path": str(candidate)})
+
+    drives: list[dict[str, str]] = []
+    if os.name == "nt":
+        for letter in string.ascii_uppercase:
+            drv = Path(f"{letter}:\\")
+            try:
+                if drv.exists():
+                    drives.append({"label": f"Disco {letter}:\\", "path": str(drv)})
+            except OSError:
+                continue
+    else:
+        drives.append({"label": "Raiz (/)", "path": "/"})
+
+    if path and path.strip():
+        target = Path(path.strip().strip('"').strip("'"))
+        if target.is_file():
+            target = target.parent
+    else:
+        docs = home / "Documents"
+        target = docs if docs.exists() else home
+
+    if not target.exists() or not target.is_dir():
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Diretório não encontrado ou inacessível: '{target}'.",
+        )
+
+    directories: list[dict[str, str]] = []
+    files: list[dict[str, object]] = []
+    try:
+        entries = list(target.iterdir())
+    except PermissionError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Sem permissão de leitura na pasta '{target}'.",
+        ) from exc
+
+    for entry in entries:
+        try:
+            name = entry.name
+            if name.startswith("~$") or name.startswith("."):
+                continue
+            if entry.is_dir():
+                directories.append({"name": name, "path": str(entry)})
+            elif entry.is_file() and entry.suffix.lower() in SUPPORTED_EXTENSIONS:
+                stat = entry.stat()
+                files.append(
+                    {
+                        "name": name,
+                        "path": str(entry),
+                        "size_bytes": stat.st_size,
+                        "extension": entry.suffix.lower(),
+                    }
+                )
+        except OSError:
+            continue
+
+    directories.sort(key=lambda d: d["name"].lower())
+    files.sort(key=lambda f: str(f["name"]).lower())
+
+    parent_path: Optional[str] = None
+    if target.parent != target:
+        parent_path = str(target.parent)
+
+    return {
+        "current_path": str(target),
+        "parent_path": parent_path,
+        "shortcuts": shortcuts,
+        "drives": drives,
+        "directories": directories,
+        "files": files,
+    }
 
 
 @router.post("/sources/inspect")
