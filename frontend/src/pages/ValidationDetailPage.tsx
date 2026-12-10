@@ -9,6 +9,7 @@ import {
   FileSpreadsheet,
   FileText,
   Info,
+  RefreshCw,
   Search,
   XCircle,
 } from 'lucide-react';
@@ -43,6 +44,8 @@ export const ValidationDetailPage: React.FC<{ exportsEnabled?: boolean }> = ({
   const { jobId } = useParams<{ jobId: string }>();
   const [job, setJob] = useState<ValidationJobDetail | null>(null);
   const [loading, setLoading] = useState(true);
+  const [revalidating, setRevalidating] = useState(false);
+  const [revalidateMsg, setRevalidateMsg] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const [activeTab, setActiveTab] = useState<'findings' | 'guides' | 'xml'>('findings');
@@ -71,6 +74,27 @@ export const ValidationDetailPage: React.FC<{ exportsEnabled?: boolean }> = ({
   useEffect(() => {
     loadDetail();
   }, [loadDetail]);
+
+  const handleRevalidate = async () => {
+    if (!jobId) return;
+    setRevalidating(true);
+    setRevalidateMsg(null);
+    setError(null);
+    try {
+      const updated = await apiRequest<ValidationJobDetail>(
+        `/api/validations/${jobId}/revalidate`,
+        { method: 'POST' }
+      );
+      setJob(updated);
+      setRevalidateMsg(
+        `XML revalidado com os catálogos atuais (XSD: ${updated.schema_version_used || 'N/A'} | TUSS: ${updated.tuss_competence_used || 'N/A'}).`
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Falha ao revalidar o XML.');
+    } finally {
+      setRevalidating(false);
+    }
+  };
 
   const loadXml = useCallback(
     async (suggested = false) => {
@@ -214,6 +238,19 @@ export const ValidationDetailPage: React.FC<{ exportsEnabled?: boolean }> = ({
           {!job.is_purged && (
             <button
               type="button"
+              disabled={revalidating}
+              onClick={handleRevalidate}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-brand-200 bg-brand-50 hover:bg-brand-100 disabled:opacity-60 text-brand-800 text-xs font-semibold shadow-sm"
+              title="Reexecutar a validação com os catálogos XSD, TUSS e Códigos Próprios atuais"
+            >
+              <RefreshCw className={`w-4 h-4 ${revalidating ? 'animate-spin' : ''}`} />
+              {revalidating ? 'Revalidando...' : 'Revalidar XML'}
+            </button>
+          )}
+
+          {!job.is_purged && (
+            <button
+              type="button"
               onClick={() =>
                 apiDownloadBlob(
                   `/api/validations/${job.id}/download-original`,
@@ -285,6 +322,14 @@ export const ValidationDetailPage: React.FC<{ exportsEnabled?: boolean }> = ({
           )}
         </div>
       </div>
+
+      {/* Revalidation feedback */}
+      {revalidateMsg && (
+        <div className="p-3.5 rounded-xl bg-brand-50 border border-brand-200 text-brand-800 text-xs font-medium flex items-center gap-2">
+          <CheckCircle2 className="w-4 h-4 text-brand-600 shrink-0" />
+          <span>{revalidateMsg}</span>
+        </div>
+      )}
 
       {/* Status Classification Banner */}
       <div className={`rounded-2xl border p-5 ${bannerConfig.bg}`}>

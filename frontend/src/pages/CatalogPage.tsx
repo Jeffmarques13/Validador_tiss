@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { BookOpen, CheckCircle2, Database, DownloadCloud, RefreshCw } from 'lucide-react';
 import { apiRequest } from '../api/client';
+import { CustomCodesManager } from '../components/CustomCodesManager';
 import { useAuth } from '../context/AuthContext';
 
 interface TussTable {
@@ -421,7 +422,7 @@ export const CatalogPage: React.FC = () => {
               className="inline-flex items-center justify-center gap-2 rounded-lg bg-brand-700 px-4 py-2.5 text-sm font-semibold text-white hover:bg-brand-800 disabled:cursor-not-allowed disabled:opacity-50"
             >
               {importing ? <RefreshCw className="h-4 w-4 animate-spin" /> : <DownloadCloud className="h-4 w-4" />}
-              {importing ? 'Importando tabelas 19, 20 e 22...' : 'Importar tabelas do pacote local'}
+              {importing ? 'Importando tabelas 18, 19, 20 e 22...' : 'Importar tabelas do pacote local'}
             </button>
           )}
         </div>
@@ -468,6 +469,8 @@ export const CatalogPage: React.FC = () => {
           </div>
         )}
       </section>
+
+      <CustomCodesManager />
     </div>
   );
 };

@@ -56,6 +56,7 @@ def _create_multitable_tuss_package(path: Path) -> None:
     ]
     with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as archive:
         for table_code, workbook_name, term_code in (
+            ("18", "TUSS 18 - Diarias e Taxas.xlsx", 180001),
             ("19", "TUSS 19 - Materiais - PARTE_1.xlsx", 190001),
             ("19", "TUSS 19 - Materiais - PARTE_2.xlsx", 190002),
             ("20", "TUSS 20 - Medicamentos.xlsx", 200001),
@@ -138,17 +139,18 @@ def test_local_tuss_package_imports_tables_19_20_and_22_and_combines_table_19_pa
     metadata_rows, imported_tables = tuss_catalog_service.load_latest_local_tuss_catalog(db_session)
 
     assert {metadata.table_code: metadata.records_count for metadata in metadata_rows} == {
+        "18": 1,
         "19": 2,
         "20": 1,
         "22": 1,
     }
-    assert set(imported_tables) == {"19", "20", "22"}
-    assert db_session.query(TussTerm).count() == 4
+    assert set(imported_tables) == {"18", "19", "20", "22"}
+    assert db_session.query(TussTerm).count() == 5
 
     metadata_again, imported_again = tuss_catalog_service.load_latest_local_tuss_catalog(db_session)
-    assert {metadata.table_code for metadata in metadata_again} == {"19", "20", "22"}
+    assert {metadata.table_code for metadata in metadata_again} == {"18", "19", "20", "22"}
     assert imported_again == []
-    assert db_session.query(TussTerm).count() == 4
+    assert db_session.query(TussTerm).count() == 5
 
 
 def test_tuss_import_endpoint_returns_all_imported_tables(
@@ -173,7 +175,7 @@ def test_tuss_import_endpoint_returns_all_imported_tables(
     assert response.status_code == 200, response.text
     result = response.json()
     assert result["imported"] is True
-    assert {table["table_code"] for table in result["tables"]} == {"19", "20", "22"}
+    assert {table["table_code"] for table in result["tables"]} == {"18", "19", "20", "22"}
     assert all(table["imported"] for table in result["tables"])
 
 

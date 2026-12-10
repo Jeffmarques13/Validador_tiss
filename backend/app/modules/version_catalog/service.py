@@ -58,8 +58,10 @@ def _decode_zip_name(info: zipfile.ZipInfo) -> str:
     return name.replace("\\", "/")
 
 
-def extract_schema_sets(zip_bytes: bytes) -> List[DetectedSchemaSet]:
-    """Read an official ANS Componente de Comunicação ZIP and group XSD/WSDL per version folder."""
+def extract_schema_sets(zip_bytes: bytes, *, _depth: int = 0) -> List[DetectedSchemaSet]:
+    """Read an official ANS Componente de Comunicação ZIP (including nested version ZIPs) and group XSD/WSDL."""
+    if _depth > 2:
+        raise SchemaPackageError("Profundidade excessiva de arquivos ZIP aninhados.")
     if not zip_bytes.startswith(b"PK"):
         raise SchemaPackageError("O pacote informado não é um arquivo ZIP válido.")
     try:
@@ -68,6 +70,7 @@ def extract_schema_sets(zip_bytes: bytes) -> List[DetectedSchemaSet]:
         raise SchemaPackageError(f"ZIP corrompido: {exc}") from exc
 
     folders: Dict[str, Dict[str, bytes]] = {}
+    nested_sets: List[DetectedSchemaSet] = []
     with zf:
         for info in zf.infolist():
             if info.is_dir():
@@ -77,6 +80,15 @@ def extract_schema_sets(zip_bytes: bytes) -> List[DetectedSchemaSet]:
             if norm.startswith("..") or norm.startswith("/") or ":" in norm or "\x00" in norm:
                 raise SchemaPackageError(f"Caminho inseguro no pacote: {name}")
             base = posixpath.basename(norm)
+            if base.lower().endswith(".zip"):
+                if info.file_size > 20 * 1024 * 1024:
+                    raise SchemaPackageError(f"ZIP interno excessivamente grande: {base}")
+                inner_bytes = zf.read(info)
+                try:
+                    nested_sets.extend(extract_schema_sets(inner_bytes, _depth=_depth + 1))
+                except SchemaPackageError:
+                    continue
+                continue
             if not base.lower().endswith(ALLOWED_SCHEMA_EXTENSIONS):
                 continue
             if info.file_size > MAX_SCHEMA_FILE_BYTES:
@@ -84,7 +96,7 @@ def extract_schema_sets(zip_bytes: bytes) -> List[DetectedSchemaSet]:
             folder = posixpath.dirname(norm)
             folders.setdefault(folder, {})[base] = zf.read(info)
 
-    sets: List[DetectedSchemaSet] = []
+    sets: List[DetectedSchemaSet] = list(nested_sets)
     for folder, files in folders.items():
         for component, pattern in ROOT_XSD_PATTERNS:
             roots = [n for n in files if pattern.match(n)]
