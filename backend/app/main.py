@@ -8,6 +8,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.core.config import get_settings
 from app.db.session import Base, SessionLocal, engine
 from app.modules.auth.router import bootstrap_initial_data, router as auth_router
+from app.modules.catalog.custom_codes import router as custom_codes_router
 from app.modules.catalog.router import router as catalog_router
 from app.modules.dashboard.router import router as dashboard_router
 from app.modules.importer.router import router as importer_router
@@ -77,4 +78,5 @@ app.include_router(auth_router)
 app.include_router(dashboard_router)
 app.include_router(importer_router)
 app.include_router(catalog_router)
+app.include_router(custom_codes_router)
 app.include_router(reports_router)

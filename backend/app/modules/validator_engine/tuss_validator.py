@@ -1,12 +1,14 @@
 from __future__ import annotations
 
+import re
 from datetime import date
 from typing import Optional
 
 from lxml import etree
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
-from app.db.models import TussTableMetadata, TussTerm
+from app.db.models import CustomOperatorCode, TussTableMetadata, TussTerm
 from app.modules.validator_engine.detector import local_name
 from app.modules.validator_engine.domain import DetectedMetadataDTO, FindingDTO, SeverityType
 from app.modules.validator_engine.parser import ParsedXmlDocument
@@ -19,11 +21,47 @@ SERVICE_DATE_TAGS = {
     "dataSolicitacao",
 }
 
+# Tabela 87 ANS (Domínio de Tabelas de Referência): tabelas próprias de operadoras/prestadores
+# que não possuem catálogo TUSS público oficial.
+PROPRIETARY_TABLE_LABELS: dict[str, str] = {
+    "0": "Tabela 00 — Tabela Própria das Operadoras",
+    "90": "Tabela 90 — Tabela Própria de Pacote Odontológico",
+    "98": "Tabela 98 — Tabela Própria de Pacotes",
+    "99": "Tabela 99 — Tabela Própria das Operadoras (Legado)",
+}
 
-def _normalize_table_code(value: Optional[str]) -> Optional[str]:
+
+def normalize_table_code(value: Optional[str]) -> Optional[str]:
     if not value or not value.strip().isdigit() or len(value.strip()) > 8:
         return None
     return value.strip().lstrip("0") or "0"
+
+
+def format_display_table_code(normalized: str) -> str:
+    return "00" if normalized == "0" else normalized
+
+
+def _extract_operator_ans_code(meta: DetectedMetadataDTO) -> Optional[str]:
+    for ident in (meta.receiver_identifier, meta.sender_identifier):
+        if not ident:
+            continue
+        m = re.search(r"registroANS\s*:\s*(\d{4,12})", ident, re.IGNORECASE)
+        if m:
+            return m.group(1)
+    return None
+
+
+def _extract_guide_number(element: etree._Element) -> Optional[str]:
+    cur = element
+    while cur is not None:
+        tag = local_name(cur)
+        if tag.startswith("guia"):
+            for desc in cur.iter():
+                if local_name(desc) == "numeroGuiaPrestador" and desc.text and desc.text.strip():
+                    return desc.text.strip()
+            break
+        cur = cur.getparent()
+    return None
 
 
 def _service_date(procedure: etree._Element) -> tuple[Optional[date], bool]:
@@ -49,25 +87,87 @@ def _finding(
     version: Optional[str],
     xml_line: Optional[int],
     procedure_code: Optional[str] = None,
+    parent_tag: str = "procedimento",
+    guide_number: Optional[str] = None,
+    explanation: Optional[str] = None,
+    suggested_fix: Optional[str] = None,
+    normative_reference: Optional[str] = None,
 ) -> FindingDTO:
     return FindingDTO(
         code=code,
         category="TUSS",
         severity=severity,
-        rule_violated="Validação temporal de códigos TUSS",
+        rule_violated="Validação temporal de códigos TUSS e Tabelas de Referência",
         description=description,
-        explanation="A vigência do código é comparada com a data de realização, execução ou solicitação no XML e com o catálogo ANS carregado.",
-        suggested_fix="Confira código, tabela e data do procedimento no pacote TUSS oficial vigente.",
-        normative_reference=f"TUSS ANS - Competência {version or 'não carregada'}",
+        explanation=(
+            explanation
+            or "A vigência do código é comparada com a data de realização, execução ou solicitação no XML e com o catálogo ANS carregado."
+        ),
+        suggested_fix=(
+            suggested_fix
+            or "Confira código, tabela e data do procedimento no pacote TUSS oficial vigente ou cadastre a exceção contratual em 'Códigos Próprios / Exceções'."
+        ),
+        normative_reference=(
+            normative_reference or f"TUSS ANS - Competência {version or 'não carregada'}"
+        ),
+        guide_number=guide_number,
         field_name="codigoProcedimento",
         xml_line=xml_line,
-        xpath=f"//procedimentoExecutado[codigoProcedimento='{procedure_code}']" if procedure_code else None,
+        xpath=f"//{parent_tag}[codigoProcedimento='{procedure_code}']" if procedure_code else None,
     )
+
+
+def _load_custom_codes_map(
+    db: Session,
+    table_codes: set[str],
+    operator_ans: Optional[str],
+) -> dict[tuple[str, str], CustomOperatorCode]:
+    """
+    Load active custom/proprietary hospital codes for the detected tables.
+    Operator-specific codes take precedence over global (operator_ans_code IS NULL) codes.
+    """
+    if not table_codes:
+        return {}
+    expanded_tables = set(table_codes)
+    if "0" in expanded_tables:
+        expanded_tables.add("00")
+
+    query = db.query(CustomOperatorCode).filter(
+        CustomOperatorCode.is_active.is_(True),
+        CustomOperatorCode.table_code.in_(expanded_tables),
+    )
+    if operator_ans:
+        query = query.filter(
+            or_(
+                CustomOperatorCode.operator_ans_code == operator_ans,
+                CustomOperatorCode.operator_ans_code.is_(None),
+                CustomOperatorCode.operator_ans_code == "",
+            )
+        )
+    else:
+        query = query.filter(
+            or_(
+                CustomOperatorCode.operator_ans_code.is_(None),
+                CustomOperatorCode.operator_ans_code == "",
+            )
+        )
+
+    mapping: dict[tuple[str, str], CustomOperatorCode] = {}
+    for row in query.all():
+        norm_t = normalize_table_code(row.table_code)
+        if norm_t is None:
+            continue
+        key = (norm_t, row.code.strip())
+        existing = mapping.get(key)
+        # Operator-specific entry overrides global entry
+        if existing is None or (row.operator_ans_code and not existing.operator_ans_code):
+            mapping[key] = row
+    return mapping
 
 
 def validate_tuss_terms(
     doc: ParsedXmlDocument,
-    _meta: DetectedMetadataDTO,
+    meta: DetectedMetadataDTO,
     db: Optional[Session],
 ) -> dict:
     procedures = []
@@ -90,16 +190,20 @@ def validate_tuss_terms(
     findings: list[FindingDTO] = []
     incomplete = False
     missing_catalog_tables: dict[str, tuple[int, Optional[int]]] = {}
+    proprietary_unregistered_tables: dict[str, tuple[int, Optional[int]]] = {}
+    proprietary_matched_count = 0
+    custom_exception_matched_count = 0
+
     table_codes = {
         normalized
         for _, _, table_element in procedures
-        if (normalized := _normalize_table_code(table_element.text)) is not None
+        if (normalized := normalize_table_code(table_element.text)) is not None
     }
 
-    if any(_normalize_table_code(table_element.text) is None for _, _, table_element in procedures):
+    if any(normalize_table_code(table_element.text) is None for _, _, table_element in procedures):
         incomplete = True
         for procedure, code_element, table_element in procedures:
-            if _normalize_table_code(table_element.text) is not None:
+            if normalize_table_code(table_element.text) is not None:
                 continue
             findings.append(
                 _finding(
@@ -109,6 +213,8 @@ def validate_tuss_terms(
                     version=None,
                     xml_line=code_element.sourceline,
                     procedure_code=(code_element.text or "").strip(),
+                    parent_tag=local_name(procedure),
+                    guide_number=_extract_guide_number(procedure),
                 )
             )
 
@@ -125,11 +231,15 @@ def validate_tuss_terms(
         )
         return {"findings": findings, "check_incomplete": incomplete}
 
+    operator_ans = _extract_operator_ans_code(meta)
+    custom_codes_map = _load_custom_codes_map(db, table_codes, operator_ans)
+
+    official_table_codes = {tc for tc in table_codes if tc not in PROPRIETARY_TABLE_LABELS}
     active_tables = {
         table.table_code: table
         for table in db.query(TussTableMetadata)
         .filter(
-            TussTableMetadata.table_code.in_(table_codes or {""}),
+            TussTableMetadata.table_code.in_(official_table_codes or {""}),
             TussTableMetadata.is_active.is_(True),
         )
         .all()
@@ -141,7 +251,7 @@ def validate_tuss_terms(
             code_element.text.strip()
             for _, code_element, table_element in procedures
             if table_element.text
-            and _normalize_table_code(table_element.text) == table_code
+            and normalize_table_code(table_element.text) == table_code
             and code_element.text
             and code_element.text.strip()
         }
@@ -165,10 +275,62 @@ def validate_tuss_terms(
     for procedure, code_element, table_element in procedures:
         raw_table_code = (table_element.text or "").strip()
         raw_code = (code_element.text or "").strip()
-        normalized_table_code = _normalize_table_code(raw_table_code)
+        normalized_table_code = normalize_table_code(raw_table_code)
         if normalized_table_code is None:
             continue
         table_code = normalized_table_code
+        parent_tag = local_name(procedure)
+        guide_num = _extract_guide_number(procedure)
+
+        # 1. Tabelas Próprias da ANS (00, 90, 98, 99) — nunca reprovam por catálogo ausente
+        if table_code in PROPRIETARY_TABLE_LABELS:
+            if not raw_code:
+                findings.append(
+                    _finding(
+                        code="TUSS-003",
+                        severity="ERRO_ESTRUTURAL",
+                        description=f"Código ausente para a tabela própria {format_display_table_code(table_code)}.",
+                        version=None,
+                        xml_line=code_element.sourceline,
+                        parent_tag=parent_tag,
+                        guide_number=guide_num,
+                    )
+                )
+                continue
+
+            custom_entry = custom_codes_map.get((table_code, raw_code))
+            if custom_entry is not None:
+                service_date, date_ok = _service_date(procedure)
+                if date_ok and service_date is not None and (
+                    (custom_entry.start_validity is not None and service_date < custom_entry.start_validity)
+                    or (custom_entry.end_validity is not None and service_date > custom_entry.end_validity)
+                ):
+                    findings.append(
+                        _finding(
+                            code="TUSS-PROP-002",
+                            severity="ALERTA",
+                            description=(
+                                f"Código próprio {raw_code} (tabela {format_display_table_code(table_code)}) "
+                                f"fora da vigência contratual cadastrada na data {service_date.isoformat()}."
+                            ),
+                            version="Tabela Própria do Hospital",
+                            xml_line=code_element.sourceline,
+                            procedure_code=raw_code,
+                            parent_tag=parent_tag,
+                            guide_number=guide_num,
+                            normative_reference="Tabela 87 ANS (Tabela Própria) + Cadastro Interno de Exceções",
+                        )
+                    )
+                else:
+                    proprietary_matched_count += 1
+            else:
+                cnt, first_line = proprietary_unregistered_tables.get(
+                    table_code, (0, code_element.sourceline)
+                )
+                proprietary_unregistered_tables[table_code] = (cnt + 1, first_line)
+            continue
+
+        # 2. Tabelas Oficiais TUSS (18, 19, 20, 22, ...)
         metadata = active_tables.get(table_code)
         if metadata is None:
             incomplete = True
@@ -187,12 +349,42 @@ def validate_tuss_terms(
                     description=f"Código TUSS ausente para a tabela {table_code}.",
                     version=metadata.version_competence,
                     xml_line=code_element.sourceline,
+                    parent_tag=parent_tag,
+                    guide_number=guide_num,
                 )
             )
             continue
 
         term = terms_by_table.get(table_code, {}).get(raw_code)
         if term is None:
+            # Verifica exceções / códigos próprios cadastrados pelo hospital para esta tabela/operadora
+            custom_entry = custom_codes_map.get((table_code, raw_code))
+            if custom_entry is not None:
+                service_date, date_ok = _service_date(procedure)
+                if date_ok and service_date is not None and (
+                    (custom_entry.start_validity is not None and service_date < custom_entry.start_validity)
+                    or (custom_entry.end_validity is not None and service_date > custom_entry.end_validity)
+                ):
+                    findings.append(
+                        _finding(
+                            code="TUSS-PROP-002",
+                            severity="ALERTA",
+                            description=(
+                                f"Código de exceção {raw_code} (tabela {table_code}) está fora da vigência "
+                                f"contratual cadastrada na data {service_date.isoformat()}."
+                            ),
+                            version=metadata.version_competence,
+                            xml_line=code_element.sourceline,
+                            procedure_code=raw_code,
+                            parent_tag=parent_tag,
+                            guide_number=guide_num,
+                            normative_reference="Cadastro de Códigos Próprios / Exceções por Operadora",
+                        )
+                    )
+                else:
+                    custom_exception_matched_count += 1
+                continue
+
             findings.append(
                 _finding(
                     code="TUSS-001",
@@ -200,11 +392,18 @@ def validate_tuss_terms(
                     description=(
                         f"Código {raw_code} não encontrado na tabela TUSS {table_code}, "
                         f"competência {metadata.version_competence}. Pode ser um código próprio "
-                        "da operadora ou do prestador; não foi possível confirmar sua validade."
+                        "ou contratual da operadora."
                     ),
                     version=metadata.version_competence,
                     xml_line=code_element.sourceline,
                     procedure_code=raw_code,
+                    parent_tag=parent_tag,
+                    guide_number=guide_num,
+                    suggested_fix=(
+                        f"Se o código {raw_code} for autorizado em contrato pela operadora"
+                        + (f" (ANS {operator_ans})" if operator_ans else "")
+                        + f", cadastre-o em 'Catálogo → Códigos Próprios / Exceções' na tabela {table_code}; caso contrário, substitua pelo código TUSS oficial."
+                    ),
                 )
             )
             continue
@@ -220,6 +419,8 @@ def validate_tuss_terms(
                     version=metadata.version_competence,
                     xml_line=code_element.sourceline,
                     procedure_code=raw_code,
+                    parent_tag=parent_tag,
+                    guide_number=guide_num,
                 )
             )
             continue
@@ -233,6 +434,8 @@ def validate_tuss_terms(
                     version=metadata.version_competence,
                     xml_line=code_element.sourceline,
                     procedure_code=raw_code,
+                    parent_tag=parent_tag,
+                    guide_number=guide_num,
                 )
             )
             continue
@@ -253,8 +456,53 @@ def validate_tuss_terms(
                     version=metadata.version_competence,
                     xml_line=code_element.sourceline,
                     procedure_code=raw_code,
+                    parent_tag=parent_tag,
+                    guide_number=guide_num,
                 )
             )
+
+    # Resumos informativos para Tabelas Próprias (00, 90, 98, 99) e Exceções Cadastradas
+    for table_code, (count, first_line) in sorted(proprietary_unregistered_tables.items()):
+        label = PROPRIETARY_TABLE_LABELS[table_code]
+        findings.append(
+            _finding(
+                code="TUSS-PROP-001",
+                severity="INFORMACAO",
+                description=(
+                    f"{label}: {count} item(ns) com código próprio identificado(s). "
+                    "Códigos próprios de operadora/prestador não integram o catálogo TUSS público e não reprovam o XML."
+                ),
+                version="Tabela 87 ANS",
+                xml_line=first_line,
+                explanation=(
+                    "De acordo com a Tabela 87 da ANS (Domínio de Tabelas de Referência), as tabelas 00, 90, 98 e 99 "
+                    "destinam-se a códigos próprios negociados entre prestador e operadora."
+                ),
+                suggested_fix=(
+                    "Opcionalmente, cadastre os códigos próprios desta operadora em 'Catálogo → Códigos Próprios / Exceções' "
+                    "para validar vigência contratual."
+                ),
+                normative_reference="Padrão TISS ANS - Tabela 87 (Domínio de Tabelas de Referência)",
+            )
+        )
+
+    if proprietary_matched_count > 0 or custom_exception_matched_count > 0:
+        findings.append(
+            _finding(
+                code="TUSS-PROP-MATCH",
+                severity="INFORMACAO",
+                description=(
+                    f"Base de Códigos Próprios / Exceções aplicada: "
+                    f"{proprietary_matched_count} item(ns) de tabela própria e "
+                    f"{custom_exception_matched_count} exceção(ões) contratual(is) em tabelas oficiais validados com sucesso."
+                ),
+                version="Cadastro Interno",
+                xml_line=1,
+                explanation="Os códigos foram localizados e conferidos na tabela de exceções/códigos próprios cadastrada pelo hospital.",
+                suggested_fix="Nenhuma ação necessária.",
+                normative_reference="Cadastro de Códigos Próprios / Exceções por Operadora",
+            )
+        )
 
     for table_code, (count, first_line) in sorted(missing_catalog_tables.items()):
         findings.append(

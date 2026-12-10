@@ -633,3 +633,130 @@ def download_original_xml(
             "Content-Disposition": f'attachment; filename="{out_name}"',
         },
     )
+
+
+@router.post("/{job_id}/revalidate", response_model=ValidationJobDetailRead)
+def revalidate_existing_job(
+    job_id: str,
+    request: Request,
+    current_user: User = Depends(require_roles("ADMIN", "AUDITOR", "FATURISTA")),
+    db: Session = Depends(get_db),
+) -> ValidationJobDetailRead:
+    """Re-run the full validation pipeline over the untouched original XML using current catalogs."""
+    job = db.query(ValidationJob).filter(ValidationJob.id == job_id).first()
+    if not job:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Validação não encontrada.")
+    if not _can_access_job(current_user, job):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Acesso negado.")
+
+    try:
+        raw_bytes = retrieve_original_xml_from_vault(job)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+    policy = get_active_policy(db)
+    max_file_bytes = max(policy.max_upload_mb, 1) * 1024 * 1024
+    outcome = run_validation_pipeline(raw_bytes, db=db, max_size_bytes=max_file_bytes)
+
+    previous_status = job.status
+    db.query(ValidationFinding).filter(ValidationFinding.job_id == job.id).delete()
+    db.query(ValidationGuideSummary).filter(ValidationGuideSummary.job_id == job.id).delete()
+
+    crit_cnt = sum(1 for f in outcome.findings if f.severity == "ERRO_CRITICO")
+    struct_cnt = sum(1 for f in outcome.findings if f.severity == "ERRO_ESTRUTURAL")
+    warn_cnt = sum(1 for f in outcome.findings if f.severity == "ALERTA")
+    info_cnt = sum(1 for f in outcome.findings if f.severity == "INFORMACAO")
+
+    job.encoding_detected = outcome.encoding_detected
+    job.detected_tiss_version = outcome.metadata.raw_version
+    job.schema_version_used = outcome.schema_version_used
+    job.tuss_competence_used = outcome.tuss_competence_used
+    job.message_type = outcome.metadata.message_type
+    job.guide_type = outcome.metadata.primary_guide_type
+    job.lot_number = outcome.metadata.lot_number
+    job.sender_identifier = outcome.metadata.sender_identifier
+    job.receiver_identifier = outcome.metadata.receiver_identifier
+    job.guides_count = outcome.metadata.guides_count
+    job.informed_total_value = outcome.metadata.informed_total_value
+    job.calculated_total_value = outcome.calculated_total_value
+    job.status = outcome.status
+    job.all_checks_executed = outcome.all_checks_executed
+    job.critical_errors_count = crit_cnt
+    job.structural_errors_count = struct_cnt
+    job.warnings_count = warn_cnt
+    job.infos_count = info_cnt
+    job.completed_at = datetime.now(timezone.utc)
+
+    for g in outcome.guides:
+        db.add(
+            ValidationGuideSummary(
+                job_id=job.id,
+                guide_number=g.guide_number,
+                operator_guide_number=g.operator_guide_number,
+                guide_type=g.guide_type,
+                beneficiary_card_masked=g.beneficiary_card_masked,
+                execution_date=g.execution_date,
+                procedures_count=g.procedures_count,
+                informed_procedures_value=g.informed_procedures_value,
+                informed_dailies_value=g.informed_dailies_value,
+                informed_fees_value=g.informed_fees_value,
+                informed_materials_value=g.informed_materials_value,
+                informed_medications_value=g.informed_medications_value,
+                informed_opme_value=g.informed_opme_value,
+                informed_gases_value=g.informed_gases_value,
+                informed_total_value=g.informed_total_value,
+                calculated_total_value=g.calculated_total_value,
+                has_divergence=g.has_divergence,
+                findings_count=g.findings_count,
+            )
+        )
+
+    for f in outcome.findings:
+        db.add(
+            ValidationFinding(
+                job_id=job.id,
+                code=f.code,
+                category=f.category,
+                severity=f.severity,
+                guide_number=f.guide_number,
+                field_name=f.field_name,
+                xpath=f.xpath,
+                xml_line=f.xml_line,
+                xml_column=f.xml_column,
+                rule_violated=f.rule_violated,
+                description=f.description,
+                explanation=f.explanation,
+                suggested_fix=f.suggested_fix,
+                normative_reference=f.normative_reference,
+            )
+        )
+
+    db.flush()
+
+    if job.batch_id:
+        batch = db.query(ValidationBatch).filter(ValidationBatch.id == job.batch_id).first()
+        if batch:
+            batch_jobs = db.query(ValidationJob).filter(ValidationJob.batch_id == batch.id).all()
+            batch.approved_count = sum(1 for j in batch_jobs if j.status == "APROVADO")
+            batch.warning_count = sum(1 for j in batch_jobs if j.status == "APROVADO_COM_ALERTAS")
+            batch.rejected_count = sum(1 for j in batch_jobs if j.status == "REPROVADO")
+
+    record_audit_event(
+        db,
+        action="XML_JOB_REVALIDATED",
+        resource_type="VALIDATION_JOB",
+        resource_id=job.id,
+        user=current_user,
+        ip_address=get_client_ip(request),
+        details={
+            "previous_status": previous_status,
+            "new_status": job.status,
+            "tuss_competence_used": job.tuss_competence_used,
+            "schema_version_used": job.schema_version_used,
+        },
+        commit=False,
+    )
+    db.commit()
+    db.refresh(job)
+
+    return get_validation_detail(job_id=job.id, current_user=current_user, db=db)

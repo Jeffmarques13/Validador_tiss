@@ -20,6 +20,7 @@ MAX_ARCHIVE_ENTRIES = 10_000
 MAX_WORKBOOK_BYTES = 100 * 1024 * 1024
 HEADER_SCAN_ROWS = 30
 TABLES = {
+    "18": ("Diárias, taxas e gases medicinais", "DIARIAS_TAXAS_GASES"),
     "19": ("Materiais e OPME", "MATERIAIS_OPME"),
     "20": ("Medicamentos", "MEDICAMENTOS"),
     "22": ("Procedimentos e eventos em saúde", "PROCEDIMENTOS"),

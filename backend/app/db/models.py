@@ -356,3 +356,25 @@ class SystemPolicyConfig(Base):
     auto_purge_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     updated_by_id: Mapped[Optional[str]] = mapped_column(String(36), ForeignKey("users.id"), nullable=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_utcnow)
+
+
+class CustomOperatorCode(Base):
+    """Hospital-managed proprietary / contractual procedure, material, medication, or package codes."""
+
+    __tablename__ = "custom_operator_codes"
+    __table_args__ = (
+        Index("ix_custom_op_lookup", "table_code", "code", "is_active"),
+        Index("ix_custom_op_ans_lookup", "operator_ans_code", "table_code", "code"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    operator_ans_code: Mapped[Optional[str]] = mapped_column(String(16), nullable=True, index=True)
+    table_code: Mapped[str] = mapped_column(String(16), nullable=False, index=True)
+    code: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    description: Mapped[str] = mapped_column(Text, nullable=False)
+    start_validity: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
+    end_validity: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
+    notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, index=True)
+    created_by_id: Mapped[Optional[str]] = mapped_column(String(36), ForeignKey("users.id"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_utcnow)
