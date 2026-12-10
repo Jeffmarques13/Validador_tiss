@@ -165,7 +165,7 @@ export const CustomCodesManager: React.FC = () => {
             <input
               ref={fileInputRef}
               type="file"
-              accept=".csv,.xlsx"
+              accept=".csv,.txt,.xlsx,.xls,.pdf"
               className="hidden"
               onChange={(e) => {
                 const f = e.target.files?.[0];

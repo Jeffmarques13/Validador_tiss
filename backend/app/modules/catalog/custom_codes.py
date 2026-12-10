@@ -24,6 +24,7 @@ from app.modules.catalog.spreadsheet_engine import (
     clean_code_value,
     detect_layout_from_rows,
     inspect_spreadsheet_path,
+    iter_pdf_rows,
     parse_optional_date,
     resolve_files_for_path,
 )
@@ -246,10 +247,10 @@ async def import_custom_codes_file(
       - observacao / notes (optional)
     """
     filename = (file.filename or "").lower()
-    if not filename.endswith((".csv", ".txt", ".xlsx", ".xls")):
+    if not filename.endswith((".csv", ".txt", ".xlsx", ".xls", ".pdf")):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Envie um arquivo .xlsx, .xls, .csv ou .txt para importação em lote.",
+            detail="Envie um arquivo .xlsx, .xls, .csv, .txt ou .pdf para importação em lote.",
         )
 
     raw = await file.read(MAX_IMPORT_BYTES + 1)
@@ -291,6 +292,11 @@ async def import_custom_codes_file(
                     rows_data.append(list(r_vals))
         except Exception as exc:
             raise HTTPException(status_code=400, detail=f"Planilha Excel (.xls) inválida: {exc}") from exc
+    elif filename.endswith(".pdf"):
+        try:
+            rows_data = list(iter_pdf_rows(raw))
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"Arquivo PDF inválido ou ilegível: {exc}") from exc
     else:
         try:
             wb = load_workbook(io.BytesIO(raw), read_only=True, data_only=True)

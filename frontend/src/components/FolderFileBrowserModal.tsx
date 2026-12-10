@@ -3,6 +3,7 @@ import {
   ArrowUp,
   Check,
   FileSpreadsheet,
+  FileText,
   Folder,
   HardDrive,
   Search,
@@ -112,11 +113,12 @@ export const FolderFileBrowserModal: React.FC<FolderFileBrowserModalProps> = ({
         <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between bg-slate-50">
           <div>
             <h3 className="text-base font-bold text-slate-900">
-              Procurar Pasta ou Planilha Excel / CSV
+              Procurar Pasta, Planilha ou PDF
             </h3>
             <p className="text-xs text-slate-500">
               Navegue até a pasta desejada e clique em <strong>Selecionar Esta Pasta</strong> ou
-              selecione um arquivo <code>.xlsx</code>, <code>.xls</code> ou <code>.csv</code>.
+              selecione um arquivo <code>.xlsx</code>, <code>.xls</code>, <code>.csv</code> ou{' '}
+              <code>.pdf</code>.
             </p>
           </div>
           <button
@@ -250,7 +252,11 @@ export const FolderFileBrowserModal: React.FC<FolderFileBrowserModalProps> = ({
                     }`}
                   >
                     <div className="flex items-center gap-2.5 min-w-0">
-                      <FileSpreadsheet className="w-4 h-4 text-brand-600 shrink-0" />
+                      {file.extension === '.pdf' ? (
+                        <FileText className="w-4 h-4 text-rose-600 shrink-0" />
+                      ) : (
+                        <FileSpreadsheet className="w-4 h-4 text-brand-600 shrink-0" />
+                      )}
                       <span className="text-xs font-medium text-slate-900 truncate">
                         {file.name}
                       </span>
@@ -264,7 +270,7 @@ export const FolderFileBrowserModal: React.FC<FolderFileBrowserModalProps> = ({
 
               {filteredDirs.length === 0 && filteredFiles.length === 0 && (
                 <div className="py-10 text-center text-xs text-slate-500">
-                  Nenhuma subpasta ou planilha (.xlsx, .xls, .csv, .txt) encontrada neste local.
+                  Nenhuma subpasta, planilha ou PDF (.xlsx, .xls, .csv, .txt, .pdf) encontrado neste local.
                 </div>
               )}
             </div>

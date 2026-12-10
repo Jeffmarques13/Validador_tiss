@@ -11,10 +11,12 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
+import pdfplumber
 import xlrd
 from openpyxl import load_workbook
 
-SUPPORTED_EXTENSIONS = (".xlsx", ".xls", ".csv", ".txt")
+SUPPORTED_EXTENSIONS = (".xlsx", ".xls", ".csv", ".txt", ".pdf")
+PDF_TEXT_LINE_RE = re.compile(r"^\s*([0-9]{4,12}|[A-Za-z0-9][A-Za-z0-9.\-/]{3,14})\s+(?:[-–|]\s+)?(.+?)\s*$")
 HEADER_SCAN_LIMIT = 35
 PREVIEW_SAMPLE_ROWS = 8
 
@@ -322,7 +324,80 @@ def list_sheets_of_file(file_path: Path) -> List[str]:
             return list(wb.sheet_names())
         finally:
             wb.release_resources()
+    if ext == ".pdf":
+        return ["PDF"]
     return ["CSV"]
+
+
+def iter_pdf_rows(
+    source: Path | bytes,
+    max_rows: Optional[int] = None,
+) -> Iterator[List[object]]:
+    """
+    Extract structured rows from a PDF (both bordered tables via pdfplumber.extract_tables()
+    and borderless text lines 'CODE DESCRIPTION' as fallback).
+    """
+    opener = pdfplumber.open(io.BytesIO(source)) if isinstance(source, bytes) else pdfplumber.open(source)
+    yielded = 0
+    emitted_text_header = False
+
+    with opener as pdf:
+        for page in pdf.pages:
+            page_had_table = False
+            try:
+                tables = page.extract_tables() or []
+            except Exception:
+                tables = []
+
+            for table in tables:
+                for raw_row in table:
+                    if not raw_row:
+                        continue
+                    cleaned = [
+                        " ".join(str(cell or "").split())
+                        for cell in raw_row
+                    ]
+                    if not any(cleaned):
+                        continue
+                    page_had_table = True
+                    yield cleaned
+                    yielded += 1
+                    if max_rows and yielded >= max_rows:
+                        return
+
+            if not page_had_table:
+                text = page.extract_text() or ""
+                for raw_line in text.splitlines():
+                    line = raw_line.strip()
+                    if not line:
+                        continue
+                    # Split multi-space columns first if present
+                    parts = [p.strip() for p in re.split(r"\s{2,}", line) if p.strip()]
+                    if len(parts) >= 2 and any(ch.isdigit() for ch in parts[0]):
+                        if not emitted_text_header:
+                            emitted_text_header = True
+                            yield ["codigo", "descricao"] + [f"coluna_{i}" for i in range(3, len(parts) + 1)]
+                            yielded += 1
+                            if max_rows and yielded >= max_rows:
+                                return
+                        yield parts
+                        yielded += 1
+                        if max_rows and yielded >= max_rows:
+                            return
+                        continue
+
+                    m = PDF_TEXT_LINE_RE.match(line)
+                    if m and any(ch.isdigit() for ch in m.group(1)):
+                        if not emitted_text_header:
+                            emitted_text_header = True
+                            yield ["codigo", "descricao"]
+                            yielded += 1
+                            if max_rows and yielded >= max_rows:
+                                return
+                        yield [m.group(1).strip(), m.group(2).strip()]
+                        yielded += 1
+                        if max_rows and yielded >= max_rows:
+                            return
 
 
 def _iter_file_rows(
@@ -360,6 +435,9 @@ def _iter_file_rows(
         datemode = wb_meta.datemode
         wb_meta.release_resources()
         return _gen_xls(), datemode
+
+    if ext == ".pdf":
+        return iter_pdf_rows(file_path, max_rows=max_rows), 0
 
     # CSV / TXT
     def _gen_csv():
@@ -399,7 +477,7 @@ def resolve_files_for_path(path_str: str) -> Tuple[str, List[Path]]:
     if p.is_file():
         if p.suffix.lower() not in SUPPORTED_EXTENSIONS:
             raise ValueError(
-                f"Formato não suportado ('{p.suffix}'). Use arquivos .xlsx, .xls, .csv ou .txt."
+                f"Formato não suportado ('{p.suffix}'). Use arquivos .xlsx, .xls, .csv, .txt ou .pdf."
             )
         return "FILE", [p]
     if p.is_dir():
@@ -412,7 +490,7 @@ def resolve_files_for_path(path_str: str) -> Tuple[str, List[Path]]:
         )
         if not files:
             raise FileNotFoundError(
-                f"Nenhuma planilha (.xlsx, .xls, .csv, .txt) encontrada na pasta '{p}'."
+                f"Nenhuma planilha ou PDF (.xlsx, .xls, .csv, .txt, .pdf) encontrado na pasta '{p}'."
             )
         return "FOLDER", files
     raise ValueError(f"O caminho informado não é um arquivo nem uma pasta válida: '{p}'.")

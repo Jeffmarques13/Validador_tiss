@@ -209,10 +209,10 @@ export const SpreadsheetSourcesManager: React.FC = () => {
           </h3>
         </div>
         <p className="text-xs text-slate-500 mt-1">
-          Configure o caminho de uma pasta ou arquivo Excel/CSV (<code>.xlsx</code>,{' '}
-          <code>.xls</code> antigo ou <code>.csv</code>) diretamente no computador ou rede. O
-          validador detecta o layout automaticamente (mesmo com cabeçalho após a linha 1) e consulta
-          a planilha sob demanda na hora de validar o XML — sem precisar formatar nem importar para o
+          Configure o caminho de uma pasta ou arquivo (<code>.xlsx</code>,{' '}
+          <code>.xls</code> antigo, <code>.csv</code> ou <code>.pdf</code>) diretamente no computador ou rede. O
+          validador detecta o layout automaticamente (mesmo com cabeçalho após a linha 1 ou tabelas em PDF) e consulta
+          o arquivo sob demanda na hora de validar o XML — sem precisar formatar nem importar para o
           banco.
         </p>
       </div>

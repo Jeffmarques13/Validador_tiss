@@ -166,3 +166,90 @@ def test_direct_folder_excel_auto_layout_detection_and_ondemand_validation(
     assert "TUSS-001" not in codes
     assert "TUSS-PROP-MATCH" in codes
     assert any("Tabela_Especial_Operadora.xlsx" in f["description"] for f in detail["findings"])
+
+
+def test_direct_pdf_table_auto_detection_and_ondemand_validation(
+    client: TestClient,
+    admin_headers: dict[str, str],
+    db_session: Session,
+    tmp_path: Path,
+):
+    from reportlab.lib import colors
+    from reportlab.lib.pagesizes import A4
+    from reportlab.platypus import SimpleDocTemplate, Table, TableStyle
+
+    register_validator_step(validate_tuss_terms)
+    db_session.add(
+        TussTableMetadata(
+            table_code="22",
+            table_name="Procedimentos e eventos em saúde",
+            category="PROCEDIMENTOS",
+            version_competence="2026-11",
+            official_source_url="https://www.gov.br/ans",
+            sha256_hash="c" * 64,
+            records_count=0,
+            is_active=True,
+        )
+    )
+    db_session.commit()
+
+    pdf_path = tmp_path / "Tabela_Operadora_326305.pdf"
+    doc = SimpleDocTemplate(str(pdf_path), pagesize=A4)
+    tbl = Table(
+        [
+            ["CODIGO", "DESCRICAO", "VALOR"],
+            ["00010014", "Consulta Contratual PDF", "150,00"],
+            ["206199", "Material Contratual PDF", "42,50"],
+        ]
+    )
+    tbl.setStyle(TableStyle([("GRID", (0, 0), (-1, -1), 0.5, colors.black)]))
+    doc.build([tbl])
+
+    # Browse shows PDF
+    browse = client.get(
+        "/api/catalog/custom-codes/sources/browse",
+        headers=admin_headers,
+        params={"path": str(tmp_path)},
+    )
+    assert browse.status_code == 200
+    assert any(f["name"] == "Tabela_Operadora_326305.pdf" for f in browse.json()["files"])
+
+    # Inspect PDF auto-detects columns
+    insp = client.post(
+        "/api/catalog/custom-codes/sources/inspect",
+        headers=admin_headers,
+        json={"path": str(pdf_path)},
+    )
+    assert insp.status_code == 200, insp.text
+    info = insp.json()
+    assert info["detected_code_column"] == "CODIGO"
+    assert info["detected_description_column"] == "DESCRICAO"
+
+    # Save direct PDF source
+    created = client.post(
+        "/api/catalog/custom-codes/sources",
+        headers=admin_headers,
+        json={
+            "name": "Tabela PDF 326305",
+            "operator_ans_code": "326305",
+            "default_table_code": "*",
+            "path": str(pdf_path),
+            "code_column": info["detected_code_column"],
+            "description_column": info["detected_description_column"],
+        },
+    )
+    assert created.status_code == 201, created.text
+
+    # Validate XML directly against PDF!
+    up = client.post(
+        "/api/validations/upload",
+        headers=admin_headers,
+        files=[("files", ("lote_pdf.xml", XML_OPERATOR_DIRECT, "application/xml"))],
+    )
+    assert up.status_code == 201
+    job_id = up.json()["jobs"][0]["id"]
+    detail = client.get(f"/api/validations/{job_id}", headers=admin_headers).json()
+    codes = [f["code"] for f in detail["findings"]]
+    assert "TUSS-001" not in codes
+    assert "TUSS-PROP-MATCH" in codes
+    assert any("Tabela_Operadora_326305.pdf" in f["description"] for f in detail["findings"])
