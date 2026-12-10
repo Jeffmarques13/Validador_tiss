@@ -9,6 +9,7 @@ import { ImportXmlPage } from './pages/ImportXmlPage';
 import { ValidationDetailPage } from './pages/ValidationDetailPage';
 import { ValidationHistoryPage } from './pages/ValidationHistoryPage';
 import { CatalogPage } from './pages/CatalogPage';
+import { AuditLgpdPage } from './pages/AuditLgpdPage';
 
 const AppRoutes: React.FC = () => {
   const { user, loading } = useAuth();
@@ -27,11 +28,12 @@ const AppRoutes: React.FC = () => {
 
   return (
     <Routes>
-      <Route element={<AppLayout enabledRoutes={['/', '/importar', '/historico', '/catalogo', '/usuarios']} />}>
+      <Route element={<AppLayout enabledRoutes={['/', '/importar', '/historico', '/catalogo', '/auditoria-lgpd', '/usuarios']} />}>
         <Route path="/" element={<DashboardPage canImport={true} />} />
         <Route path="/importar" element={<ImportXmlPage />} />
         <Route path="/historico" element={<ValidationHistoryPage />} />
         <Route path="/catalogo" element={<CatalogPage />} />
+        <Route path="/auditoria-lgpd" element={<AuditLgpdPage />} />
         <Route path="/validacoes/:jobId" element={<ValidationDetailPage exportsEnabled />} />
         <Route path="/usuarios" element={<UsersAndSessionsPage />} />
         <Route path="*" element={<Navigate to="/" replace />} />

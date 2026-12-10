@@ -1,44 +1,46 @@
 # Validador XML TISS – ANS
 
-Plataforma web corporativa para leitura, interpretação, auditoria e validação estrutural (XSD), terminológica (TUSS), financeira e normativa de arquivos XML no Padrão TISS da Agência Nacional de Saúde Suplementar (ANS).
+Plataforma web corporativa para leitura, interpretação, auditoria e validação estrutural (XSD), terminológica (TUSS), financeira (`Decimal`), normativa e de conformidade LGPD para arquivos XML no Padrão TISS da Agência Nacional de Saúde Suplementar (ANS).
 
-## Status de Desenvolvimento
+## Funcionalidades Implementadas
 
-- **Fase 1 (Concluída)**: Auditoria de estrutura/ambiente, investigação dos canais oficiais da ANS (`gov.br/ans`, FTP Dados Abertos e OCL TUSS) e arquitetura modular.
-- **Fase 2 (Concluída)**: Estrutura monorepo (`backend` FastAPI + SQLAlchemy 2.0 + Alembic e `frontend` React + TypeScript + Tailwind CSS), criptografia em repouso `AES-256-GCM`, autenticação JWT com revogação de sessão, RBAC (`ADMIN`, `AUDITOR`, `FATURISTA`, `LEITOR`), bloqueio anti-força-bruta e Dashboard corporativo conectado ao banco real.
-- **Em execução contínua**: O fluxo de importação XML/ZIP, autenticação, histórico paginado, relatórios PDF/Excel/CSV, validação por XSD ativo e validação temporal das tabelas TUSS 19, 20 e 22 estão implementados. A interface administrativa carrega essas tabelas do pacote TUSS oficial já presente no catálogo local.
-- **Ainda em desenvolvimento**: Importação e validação das demais tabelas TUSS, regras financeiras completas, atualização automatizada dos artefatos ANS, relatórios em lote e ampliação da cobertura de testes e governança LGPD.
+- **Importação Segura XML e ZIP**: Upload múltiplo com *drag-and-drop*, validação de tipo real (*magic bytes*), proteção contra XXE, DTD, XML Billion Laughs, Path Traversal (*ZipSlip*) e *ZipBomb*, visualizador XML numerado com salto direto para a linha da crítica e download íntegro do arquivo original.
+- **Identificação Automática de Versão e Modalidade**: Detecção de namespace, `<Padrao>`/`<versaoPadrao>`, tipo de transação/mensagem, guias (Consulta, SP/SADT, Resumo de Internação, Honorários, Odontológica, Outras Despesas, Monitoramento), número do lote, operadora (via diretório oficial da ANS) e totais.
+- **Motor XSD Oficial da ANS**: Catálogo versionado por componente com compilação isolada (`no_network=True`), suporte a pacotes `.zip` aninhados da ANS (Comunicação `04.00.01`, `04.01.00`, `04.02.00`, `04.03.00` e Monitoramento `01.03.00`–`01.05.00`), histórico oficial `gov.br/ans`, upload manual de pacotes `.zip` (incluindo séries `3.x`), aprovação administrativa em *staging* e *rollback*.
+- **Motor Temporal TUSS + Tabelas Próprias & Exceções por Operadora**:
+  - Validação temporal contra vigência (`data_inicio_vigencia` / `data_fim_vigencia`) nas tabelas oficiais **18** (Diárias/Taxas/Gases), **19** (Materiais/OPME), **20** (Medicamentos) e **22** (Procedimentos) — mais de **1,6 milhão de termos oficiais**.
+  - Reconhecimento nativo das **Tabelas Próprias da ANS** (`00`, `90`, `98`, `99` — Tabela 87) sem reprovar indevidamente o XML.
+  - Cadastro manual e importação em lote (`.csv` / `.xlsx`) de **Códigos Próprios e Exceções por Operadora (Registro ANS)** + botão **Revalidar XML** para reprocessar lotes existentes sem reenvio.
+- **Motor Financeiro `Decimal` e Regras Complementares**: Conferência aritmética exata (`ROUND_HALF_UP`) de quantidades, fatores de redução/acréscimo, procedimentos, outras despesas, subtotais, total da guia e do lote, gerando cópia separada de sugestões sem alterar o original; validação de dígitos verificadores de CPF, CNPJ e CNS, unicidade de guias no lote, sequenciais de itens, datas por modalidade e hash MD5 do epílogo TISS.
+- **Dashboard Real & Relatórios Exportáveis**: Indicadores reais calculados diretamente do banco de dados, histórico paginado e exportação em **PDF**, **Excel (`.xlsx`)** e **CSV** (protegido contra *formula injection*).
+- **Segurança & LGPD**: Processamento 100% local (sem envio de dados de pacientes para serviços externos ou IA), criptografia em repouso **AES-256-GCM**, política configurável de retenção/modo *Zero-Storage*, expurgo seguro, RBAC (`ADMIN`, `AUDITOR`, `FATURISTA`, `LEITOR`), controle/revogação de sessões JWT e trilha imutável de auditoria.
 
-## Recursos do catálogo e do histórico
+## Como Executar Localmente
 
-- Na página **Versões & Tabelas TUSS**, um administrador pode consultar o histórico oficial TISS da ANS e baixar uma competência anterior. Os schemas são compilados e ficam em revisão; após a ativação, a validação seleciona automaticamente o XSD correspondente à versão declarada no XML.
-- O cadastro oficial de operadoras ANS pode ser atualizado nessa mesma página. O histórico e os detalhes da validação exibem o nome fantasia da operadora identificada pelo `registroANS` (com razão social como alternativa). Sem correspondência no cadastro, a interface mostra o número do registro, sem inventar um nome.
-- Códigos não encontrados nas tabelas TUSS ativas são apresentados como alertas não bloqueantes e permanecem sem validação positiva; podem ser códigos próprios da operadora/prestador. As tabelas 19 e 20 incluem planilhas grandes e a importação pode levar alguns minutos.
-- No **Histórico de Validações**, a ação **Excluir** remove permanentemente o XML criptografado, o resultado e seus achados. A operação respeita o acesso do proprietário/administrador/auditor, atualiza ou remove o lote e conserva o evento de auditoria.
-
-## Executar localmente
-
-Em dois terminais PowerShell, na raiz do repositório:
+### 1. Backend (FastAPI + SQLAlchemy + Alembic)
 
 ```powershell
-Set-Location .\backend
-.\.venv\Scripts\python.exe -m uvicorn app.main:app --reload
+Copy-Item .env.example .env
+Set-Location backend
+.\.venv\Scripts\alembic.exe upgrade head
+.\.venv\Scripts\uvicorn.exe app.main:app --reload --host 127.0.0.1 --port 8000
 ```
 
+> Para utilizar **PostgreSQL** ou **Supabase** em produção, basta informar `DATABASE_URL=postgresql+psycopg://...` e `FILE_ENCRYPTION_KEY` no arquivo `.env` e executar `alembic upgrade head`.
+
+### 2. Frontend (React + TypeScript + Tailwind CSS)
+
 ```powershell
-Set-Location .\frontend
+Set-Location frontend
+npm install
 npm run dev
 ```
 
-Abra `http://localhost:5173` para usar a aplicação ou `http://127.0.0.1:8000/docs` para testar a API. Os testes automatizados podem ser executados com:
+Acesse `http://localhost:5173`. Credenciais iniciais definidas no `.env` (padrão de desenvolvimento: `admin@hospital.local` / `Admin@Tiss2026!Seguro`).
+
+## Testes Automatizados
 
 ```powershell
-Set-Location .\backend
-.\.venv\Scripts\python.exe -m pytest -q
+Set-Location backend
+.\.venv\Scripts\pytest.exe -v
 ```
-
-## Tecnologias
-
-- **Backend**: Python 3.12, FastAPI, Pydantic v2, SQLAlchemy 2.0, Alembic, `lxml`, `defusedxml`, `cryptography` (`AES-256-GCM`), `bcrypt`, `PyJWT`, `openpyxl`, `reportlab`, `httpx`.
-- **Frontend**: React 18, TypeScript, Vite, Tailwind CSS, `lucide-react`.
-- **Banco de Dados**: Compatível com PostgreSQL / Supabase via `DATABASE_URL` e SQLite local em modo `WAL`.

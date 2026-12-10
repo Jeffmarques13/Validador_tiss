@@ -1,7 +1,8 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { BookOpen, CheckCircle2, Database, DownloadCloud, RefreshCw } from 'lucide-react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { BookOpen, CheckCircle2, Database, DownloadCloud, FileUp, RefreshCw } from 'lucide-react';
 import { apiRequest } from '../api/client';
 import { CustomCodesManager } from '../components/CustomCodesManager';
+import { SpreadsheetSourcesManager } from '../components/SpreadsheetSourcesManager';
 import { useAuth } from '../context/AuthContext';
 
 interface TussTable {
@@ -63,6 +64,7 @@ interface TussImportResult {
 
 export const CatalogPage: React.FC = () => {
   const { user } = useAuth();
+  const xsdUploadRef = useRef<HTMLInputElement | null>(null);
   const [catalog, setCatalog] = useState<CatalogStatus | null>(null);
   const [xsdCatalog, setXsdCatalog] = useState<XsdCatalogStatus | null>(null);
   const [xsdHistory, setXsdHistory] = useState<XsdHistory | null>(null);
@@ -96,6 +98,31 @@ export const CatalogPage: React.FC = () => {
   useEffect(() => {
     void loadCatalog();
   }, [loadCatalog]);
+
+  const uploadManualXsdZip = async (file: File) => {
+    setImporting(true);
+    setError(null);
+    setMessage(null);
+    try {
+      const formData = new FormData();
+      formData.append('file', file);
+      const result = await apiRequest<{
+        staged: Array<{ component: string; version_code: string; status: string }>;
+      }>('/api/catalog/xsd/upload-zip', {
+        method: 'POST',
+        body: formData,
+      });
+      const summary = result.staged
+        .map((s) => `${s.component} ${s.version_code} (${s.status})`)
+        .join(', ');
+      setMessage(`Pacote XSD preparado em staging: ${summary}. Clique em Ativar na tabela abaixo.`);
+      await loadCatalog();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Falha ao enviar pacote XSD (.zip).');
+    } finally {
+      setImporting(false);
+    }
+  };
 
   const importLatestCatalog = async () => {
     setImporting(true);
@@ -252,15 +279,41 @@ export const CatalogPage: React.FC = () => {
               XMLs são associados automaticamente ao schema pela versão declarada no próprio arquivo.
             </p>
           </div>
-          <button
-            type="button"
-            onClick={() => void loadHistoricalVersions()}
-            disabled={loadingHistory}
-            className="inline-flex items-center justify-center gap-2 rounded-lg border border-slate-300 px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
-          >
-            {loadingHistory ? <RefreshCw className="h-4 w-4 animate-spin" /> : <DownloadCloud className="h-4 w-4" />}
-            {loadingHistory ? 'Consultando ANS...' : 'Consultar histórico ANS'}
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            {user?.role === 'ADMIN' && (
+              <>
+                <input
+                  ref={xsdUploadRef}
+                  type="file"
+                  accept=".zip"
+                  className="hidden"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (f) void uploadManualXsdZip(f);
+                    e.target.value = '';
+                  }}
+                />
+                <button
+                  type="button"
+                  onClick={() => xsdUploadRef.current?.click()}
+                  disabled={importing}
+                  className="inline-flex items-center justify-center gap-2 rounded-lg border border-brand-200 bg-brand-50 px-3.5 py-2.5 text-sm font-semibold text-brand-800 hover:bg-brand-100 disabled:opacity-50"
+                >
+                  <FileUp className="h-4 w-4" />
+                  Enviar ZIP XSD (3.x / 4.x)
+                </button>
+              </>
+            )}
+            <button
+              type="button"
+              onClick={() => void loadHistoricalVersions()}
+              disabled={loadingHistory}
+              className="inline-flex items-center justify-center gap-2 rounded-lg border border-slate-300 px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+            >
+              {loadingHistory ? <RefreshCw className="h-4 w-4 animate-spin" /> : <DownloadCloud className="h-4 w-4" />}
+              {loadingHistory ? 'Consultando ANS...' : 'Consultar histórico ANS'}
+            </button>
+          </div>
         </div>
         {xsdHistory && (
           <div className="mt-4 flex flex-col gap-3 sm:flex-row">
@@ -469,6 +522,8 @@ export const CatalogPage: React.FC = () => {
           </div>
         )}
       </section>
+
+      <SpreadsheetSourcesManager />
 
       <CustomCodesManager />
     </div>

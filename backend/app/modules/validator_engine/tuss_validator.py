@@ -8,7 +8,12 @@ from lxml import etree
 from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
-from app.db.models import CustomOperatorCode, TussTableMetadata, TussTerm
+from app.db.models import CustomOperatorCode, OperatorSpreadsheetSource, TussTableMetadata, TussTerm
+from app.modules.catalog.spreadsheet_engine import (
+    SpreadsheetTermEntry,
+    get_cached_file_index,
+    resolve_files_for_path,
+)
 from app.modules.validator_engine.detector import local_name
 from app.modules.validator_engine.domain import DetectedMetadataDTO, FindingDTO, SeverityType
 from app.modules.validator_engine.parser import ParsedXmlDocument
@@ -165,6 +170,83 @@ def _load_custom_codes_map(
     return mapping
 
 
+def _load_direct_spreadsheet_sources(
+    db: Session,
+    operator_ans: Optional[str],
+) -> list[OperatorSpreadsheetSource]:
+    query = db.query(OperatorSpreadsheetSource).filter(
+        OperatorSpreadsheetSource.is_active.is_(True)
+    )
+    if operator_ans:
+        query = query.filter(
+            or_(
+                OperatorSpreadsheetSource.operator_ans_code == operator_ans,
+                OperatorSpreadsheetSource.operator_ans_code.is_(None),
+                OperatorSpreadsheetSource.operator_ans_code == "",
+            )
+        )
+    else:
+        query = query.filter(
+            or_(
+                OperatorSpreadsheetSource.operator_ans_code.is_(None),
+                OperatorSpreadsheetSource.operator_ans_code == "",
+            )
+        )
+    rows = query.all()
+    # Operator-specific sources checked before global sources
+    return sorted(rows, key=lambda r: (0 if r.operator_ans_code else 1, r.created_at))
+
+
+def _lookup_in_direct_sources(
+    sources: list[OperatorSpreadsheetSource],
+    loaded_indices: dict[str, list[tuple[OperatorSpreadsheetSource, dict[str, list[SpreadsheetTermEntry]]]]],
+    table_code: str,
+    raw_code: str,
+) -> Optional[SpreadsheetTermEntry]:
+    if not sources:
+        return None
+    stripped_code = raw_code.lstrip("0") if raw_code.isdigit() else raw_code
+
+    for src in sources:
+        # Check table filter on source
+        if src.default_table_code and src.default_table_code != "*":
+            src_tab = normalize_table_code(src.default_table_code)
+            if src_tab is not None and src_tab != table_code and not src.table_column:
+                continue
+
+        if src.id not in loaded_indices:
+            per_source: list[tuple[OperatorSpreadsheetSource, dict[str, list[SpreadsheetTermEntry]]]] = []
+            try:
+                _, files = resolve_files_for_path(src.path)
+                for fpath in files:
+                    idx = get_cached_file_index(
+                        fpath,
+                        sheet_name=src.sheet_name,
+                        header_row_index=src.header_row_index,
+                        code_column=src.code_column,
+                        description_column=src.description_column,
+                        table_column=src.table_column,
+                        start_date_column=src.start_date_column,
+                        end_date_column=src.end_date_column,
+                    )
+                    per_source.append((src, idx))
+            except Exception:
+                per_source = []
+            loaded_indices[src.id] = per_source
+
+        for _, idx_map in loaded_indices[src.id]:
+            candidates = idx_map.get(raw_code) or (idx_map.get(stripped_code) if stripped_code else None)
+            if not candidates:
+                continue
+            for entry in candidates:
+                if entry.table_code:
+                    entry_tab = normalize_table_code(entry.table_code)
+                    if entry_tab is not None and entry_tab != table_code:
+                        continue
+                return entry
+    return None
+
+
 def validate_tuss_terms(
     doc: ParsedXmlDocument,
     meta: DetectedMetadataDTO,
@@ -233,6 +315,9 @@ def validate_tuss_terms(
 
     operator_ans = _extract_operator_ans_code(meta)
     custom_codes_map = _load_custom_codes_map(db, table_codes, operator_ans)
+    direct_sources = _load_direct_spreadsheet_sources(db, operator_ans)
+    loaded_direct_indices: dict = {}
+    direct_source_files_used: set[str] = set()
 
     official_table_codes = {tc for tc in table_codes if tc not in PROPRIETARY_TABLE_LABELS}
     active_tables = {
@@ -299,11 +384,21 @@ def validate_tuss_terms(
                 continue
 
             custom_entry = custom_codes_map.get((table_code, raw_code))
-            if custom_entry is not None:
+            if custom_entry is None:
+                direct_entry = _lookup_in_direct_sources(
+                    direct_sources, loaded_direct_indices, table_code, raw_code
+                )
+            else:
+                direct_entry = None
+
+            matched_prop = custom_entry or direct_entry
+            if matched_prop is not None:
+                if direct_entry is not None:
+                    direct_source_files_used.add(direct_entry.source_file)
                 service_date, date_ok = _service_date(procedure)
                 if date_ok and service_date is not None and (
-                    (custom_entry.start_validity is not None and service_date < custom_entry.start_validity)
-                    or (custom_entry.end_validity is not None and service_date > custom_entry.end_validity)
+                    (matched_prop.start_validity is not None and service_date < matched_prop.start_validity)
+                    or (matched_prop.end_validity is not None and service_date > matched_prop.end_validity)
                 ):
                     findings.append(
                         _finding(
@@ -313,12 +408,12 @@ def validate_tuss_terms(
                                 f"Código próprio {raw_code} (tabela {format_display_table_code(table_code)}) "
                                 f"fora da vigência contratual cadastrada na data {service_date.isoformat()}."
                             ),
-                            version="Tabela Própria do Hospital",
+                            version="Tabela Própria / Planilha Operadora",
                             xml_line=code_element.sourceline,
                             procedure_code=raw_code,
                             parent_tag=parent_tag,
                             guide_number=guide_num,
-                            normative_reference="Tabela 87 ANS (Tabela Própria) + Cadastro Interno de Exceções",
+                            normative_reference="Tabela 87 ANS (Tabela Própria) + Planilha / Cadastro Interno",
                         )
                     )
                 else:
@@ -357,13 +452,23 @@ def validate_tuss_terms(
 
         term = terms_by_table.get(table_code, {}).get(raw_code)
         if term is None:
-            # Verifica exceções / códigos próprios cadastrados pelo hospital para esta tabela/operadora
+            # Verifica exceções cadastradas e planilhas diretas configuradas para esta tabela/operadora
             custom_entry = custom_codes_map.get((table_code, raw_code))
-            if custom_entry is not None:
+            direct_entry = (
+                _lookup_in_direct_sources(
+                    direct_sources, loaded_direct_indices, table_code, raw_code
+                )
+                if custom_entry is None
+                else None
+            )
+            matched_exc = custom_entry or direct_entry
+            if matched_exc is not None:
+                if direct_entry is not None:
+                    direct_source_files_used.add(direct_entry.source_file)
                 service_date, date_ok = _service_date(procedure)
                 if date_ok and service_date is not None and (
-                    (custom_entry.start_validity is not None and service_date < custom_entry.start_validity)
-                    or (custom_entry.end_validity is not None and service_date > custom_entry.end_validity)
+                    (matched_exc.start_validity is not None and service_date < matched_exc.start_validity)
+                    or (matched_exc.end_validity is not None and service_date > matched_exc.end_validity)
                 ):
                     findings.append(
                         _finding(
@@ -378,7 +483,7 @@ def validate_tuss_terms(
                             procedure_code=raw_code,
                             parent_tag=parent_tag,
                             guide_number=guide_num,
-                            normative_reference="Cadastro de Códigos Próprios / Exceções por Operadora",
+                            normative_reference="Cadastro de Códigos Próprios / Planilha Direta da Operadora",
                         )
                     )
                 else:
@@ -487,20 +592,25 @@ def validate_tuss_terms(
         )
 
     if proprietary_matched_count > 0 or custom_exception_matched_count > 0:
+        files_note = (
+            f" Planilha(s) consultada(s) diretamente: {', '.join(sorted(direct_source_files_used))}."
+            if direct_source_files_used
+            else ""
+        )
         findings.append(
             _finding(
                 code="TUSS-PROP-MATCH",
                 severity="INFORMACAO",
                 description=(
-                    f"Base de Códigos Próprios / Exceções aplicada: "
+                    f"Base de Códigos Próprios / Planilhas de Operadoras aplicada: "
                     f"{proprietary_matched_count} item(ns) de tabela própria e "
-                    f"{custom_exception_matched_count} exceção(ões) contratual(is) em tabelas oficiais validados com sucesso."
+                    f"{custom_exception_matched_count} exceção(ões) contratual(is) em tabelas oficiais validados com sucesso.{files_note}"
                 ),
-                version="Cadastro Interno",
+                version="Cadastro / Planilha Direta",
                 xml_line=1,
-                explanation="Os códigos foram localizados e conferidos na tabela de exceções/códigos próprios cadastrada pelo hospital.",
+                explanation="Os códigos foram localizados na base de exceções ou consultados diretamente na pasta/planilha Excel configurada para a operadora.",
                 suggested_fix="Nenhuma ação necessária.",
-                normative_reference="Cadastro de Códigos Próprios / Exceções por Operadora",
+                normative_reference="Cadastro de Códigos Próprios / Direcionamento de Planilha por Operadora",
             )
         )
 

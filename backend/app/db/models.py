@@ -378,3 +378,26 @@ class CustomOperatorCode(Base):
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, index=True)
     created_by_id: Mapped[Optional[str]] = mapped_column(String(36), ForeignKey("users.id"), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_utcnow)
+
+
+class OperatorSpreadsheetSource(Base):
+    """Direct local/network folder or Excel/CSV file pointer read on-demand during XML validation."""
+
+    __tablename__ = "operator_spreadsheet_sources"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    operator_ans_code: Mapped[Optional[str]] = mapped_column(String(16), nullable=True, index=True)
+    default_table_code: Mapped[str] = mapped_column(String(16), nullable=False, default="*")
+    path: Mapped[str] = mapped_column(String(1024), nullable=False)
+    source_kind: Mapped[str] = mapped_column(String(16), nullable=False, default="FILE")  # FILE | FOLDER
+    sheet_name: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    header_row_index: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)  # 1-based
+    code_column: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
+    description_column: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
+    table_column: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
+    start_date_column: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
+    end_date_column: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, index=True)
+    created_by_id: Mapped[Optional[str]] = mapped_column(String(36), ForeignKey("users.id"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_utcnow)

@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 from urllib.parse import urljoin
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile, status
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
@@ -575,3 +575,68 @@ def import_latest_local_tuss_catalog(
         ],
         "imported": bool(imported_tables),
     }
+
+
+@router.post("/xsd/upload-zip")
+async def upload_manual_xsd_zip(
+    request: Request,
+    file: UploadFile = File(...),
+    competence: str = Query("manual", max_length=32),
+    current_user: User = Depends(require_roles("ADMIN")),
+    db: Session = Depends(get_db),
+) -> dict:
+    """Allow ADMIN to stage an official ANS XSD .zip package (including legacy TISS 3.x) for testing and activation."""
+    fname = (file.filename or "").lower()
+    if not fname.endswith(".zip"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Envie um pacote oficial .zip contendo os arquivos .xsd do Padrão TISS.",
+        )
+    raw = await file.read(MAX_OFFICIAL_PACKAGE_BYTES + 1)
+    if not raw or len(raw) > MAX_OFFICIAL_PACKAGE_BYTES:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Arquivo ZIP vazio ou excede o limite permitido.",
+        )
+
+    sha = hashlib.sha256(raw).hexdigest()
+    try:
+        sets = extract_schema_sets(raw)
+    except SchemaPackageError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=str(exc),
+        ) from exc
+
+    staged = []
+    for s in sets:
+        row = install_schema_set(
+            db,
+            s,
+            competence=competence.strip() or "manual",
+            official_source_url=f"manual-upload://{file.filename}",
+            package_sha256=sha,
+            status="STAGING",
+        )
+        staged.append(
+            {
+                "id": row.id,
+                "component": row.component,
+                "version_code": row.version_code,
+                "competence": row.competence,
+                "status": row.status,
+                "sha256": row.sha256_hash,
+            }
+        )
+
+    record_audit_event(
+        db,
+        action="XSD_MANUAL_ZIP_STAGED",
+        resource_type="TISS_SCHEMA",
+        user=current_user,
+        ip_address=get_client_ip(request),
+        details={"filename": file.filename, "sha256": sha, "staged_count": len(staged)},
+        commit=False,
+    )
+    db.commit()
+    return {"staged": staged}

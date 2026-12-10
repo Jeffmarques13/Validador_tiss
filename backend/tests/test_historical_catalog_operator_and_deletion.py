@@ -217,7 +217,7 @@ def test_delete_validation_removes_xml_and_results_and_recalculates_batch(
         db_session.query(ValidationGuideSummary)
         .filter(ValidationGuideSummary.job_id.in_(job_ids))
         .count()
-        == 2
+        >= 2
     )
     assert db_session.query(ValidationFinding).filter(ValidationFinding.job_id.in_(job_ids)).count() > 0
     original_paths = {

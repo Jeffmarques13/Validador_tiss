@@ -12,10 +12,17 @@ from pydantic import BaseModel, Field
 from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
-from app.db.models import CustomOperatorCode, User
+from app.db.models import CustomOperatorCode, OperatorSpreadsheetSource, User
 from app.db.session import get_db
 from app.modules.audit_lgpd.service import record_audit_event
 from app.modules.auth.dependencies import get_client_ip, get_current_user, require_roles
+from app.modules.catalog.spreadsheet_engine import (
+    clean_code_value,
+    detect_layout_from_rows,
+    inspect_spreadsheet_path,
+    parse_optional_date,
+    resolve_files_for_path,
+)
 from app.modules.validator_engine.tuss_validator import format_display_table_code, normalize_table_code
 
 router = APIRouter(prefix="/api/catalog/custom-codes", tags=["Códigos Próprios e Exceções por Operadora"])
@@ -235,10 +242,10 @@ async def import_custom_codes_file(
       - observacao / notes (optional)
     """
     filename = (file.filename or "").lower()
-    if not filename.endswith((".csv", ".xlsx")):
+    if not filename.endswith((".csv", ".txt", ".xlsx", ".xls")):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Envie um arquivo .csv ou .xlsx para importação em lote.",
+            detail="Envie um arquivo .xlsx, .xls, .csv ou .txt para importação em lote.",
         )
 
     raw = await file.read(MAX_IMPORT_BYTES + 1)
@@ -249,7 +256,8 @@ async def import_custom_codes_file(
         )
 
     rows_data: list[list[object]] = []
-    if filename.endswith(".csv"):
+    datemode = 0
+    if filename.endswith((".csv", ".txt")):
         text = None
         for enc in ("utf-8-sig", "utf-8", "cp1252", "iso-8859-1"):
             try:
@@ -259,9 +267,26 @@ async def import_custom_codes_file(
                 continue
         if text is None:
             raise HTTPException(status_code=400, detail="Não foi possível decodificar o CSV.")
-        delimiter = ";" if text.splitlines()[0].count(";") >= text.splitlines()[0].count(",") else ","
+        lines = text.splitlines()
+        sample_line = next((ln for ln in lines[:10] if ln.strip()), lines[0] if lines else "")
+        delimiter = max([";", ",", "\t", "|"], key=lambda d: sample_line.count(d))
+        if sample_line.count(delimiter) == 0:
+            delimiter = ";"
         reader = csv.reader(io.StringIO(text), delimiter=delimiter)
         rows_data = [list(r) for r in reader if any(cell.strip() for cell in r)]
+    elif filename.endswith(".xls"):
+        try:
+            import xlrd
+
+            wb = xlrd.open_workbook(file_contents=raw)
+            datemode = wb.datemode
+            sheet = wb.sheet_by_index(0)
+            for r_idx in range(sheet.nrows):
+                r_vals = sheet.row_values(r_idx)
+                if any(cell is not None and str(cell).strip() != "" for cell in r_vals):
+                    rows_data.append(list(r_vals))
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"Planilha Excel (.xls) inválida: {exc}") from exc
     else:
         try:
             wb = load_workbook(io.BytesIO(raw), read_only=True, data_only=True)
@@ -271,7 +296,7 @@ async def import_custom_codes_file(
                     rows_data.append(list(r))
             wb.close()
         except Exception as exc:
-            raise HTTPException(status_code=400, detail=f"Planilha Excel inválida: {exc}") from exc
+            raise HTTPException(status_code=400, detail=f"Planilha Excel (.xlsx) inválida: {exc}") from exc
 
     if len(rows_data) < 2:
         raise HTTPException(
@@ -279,7 +304,8 @@ async def import_custom_codes_file(
             detail="O arquivo precisa conter cabeçalho e pelo menos uma linha de código.",
         )
 
-    headers = [_norm_header(c) for c in rows_data[0]]
+    layout = detect_layout_from_rows(rows_data[:60])
+    headers = [_norm_header(c) for c in layout.columns]
 
     def _find_col(*aliases: str) -> Optional[int]:
         for idx, h in enumerate(headers):
@@ -287,18 +313,21 @@ async def import_custom_codes_file(
                 return idx
         return None
 
-    col_code = _find_col("codigo", "codigo_procedimento", "codigo do termo", "codigo_termo", "code", "cod")
-    col_table = _find_col("tabela", "codigo_tabela", "codigo da tabela", "table_code", "tab")
-    col_desc = _find_col("descricao", "termo", "description", "nome")
+    col_code = layout.code_col_idx
+    col_table = layout.table_col_idx
+    col_desc = layout.desc_col_idx
     col_ans = _find_col("operadora", "registro_ans", "registro ans", "ans", "operator_ans_code")
-    col_start = _find_col("inicio_vigencia", "data_inicio", "data de inicio de vigencia", "start_validity")
-    col_end = _find_col("fim_vigencia", "data_fim", "data de fim de vigencia", "end_validity")
+    col_start = layout.start_date_col_idx
+    col_end = layout.end_date_col_idx
     col_notes = _find_col("observacao", "observacoes", "notes", "obs")
 
     if col_code is None:
         raise HTTPException(
             status_code=400,
-            detail="Coluna de código não encontrada. Use cabeçalho 'codigo' (e opcionalmente 'tabela', 'descricao', 'registro_ans').",
+            detail=(
+                "Não foi possível detectar automaticamente a coluna de código nesta planilha. "
+                "Use a opção 'Direcionar Pasta / Arquivo Excel' abaixo para pré-visualizar e escolher a coluna."
+            ),
         )
 
     imported = 0
@@ -306,34 +335,27 @@ async def import_custom_codes_file(
     skipped = 0
     errors: list[str] = []
 
-    for line_idx, r in enumerate(rows_data[1:], start=2):
+    for line_idx, r in enumerate(rows_data[layout.header_row_index :], start=layout.header_row_index + 1):
         def _cell(idx: Optional[int]) -> Optional[object]:
             if idx is None or idx >= len(r):
                 return None
             return r[idx]
 
         raw_code = _cell(col_code)
-        if raw_code is None or str(raw_code).strip() == "":
+        code_str = clean_code_value(raw_code)
+        if not code_str:
             skipped += 1
             continue
-        code_str = str(raw_code).strip()
-        if code_str.endswith(".0") and code_str[:-2].isdigit():
-            code_str = code_str[:-2]
 
-        table_val = str(_cell(col_table) or default_table_code or "00").strip()
-        if table_val.endswith(".0") and table_val[:-2].isdigit():
-            table_val = table_val[:-2]
-
+        table_val = clean_code_value(_cell(col_table)) or (default_table_code or "00")
         desc_val = str(_cell(col_desc) or f"Código próprio {code_str}").strip()
         ans_raw = _cell(col_ans)
-        ans_val = str(ans_raw).strip() if ans_raw is not None and str(ans_raw).strip() else default_operator_ans_code
-        if ans_val and ans_val.endswith(".0") and ans_val[:-2].isdigit():
-            ans_val = ans_val[:-2]
+        ans_val = clean_code_value(ans_raw) or default_operator_ans_code
         notes_val = str(_cell(col_notes)).strip() if _cell(col_notes) is not None else None
 
         try:
-            start_d = _parse_optional_date(_cell(col_start))
-            end_d = _parse_optional_date(_cell(col_end))
+            start_d = parse_optional_date(_cell(col_start), datemode)
+            end_d = parse_optional_date(_cell(col_end), datemode)
             _, created = _upsert_custom_code(
                 db,
                 operator_ans_code=ans_val,
@@ -401,3 +423,235 @@ def delete_custom_code(
     )
     db.commit()
     return {"message": "Código próprio removido com sucesso."}
+
+
+# ==============================================================================
+# Direct Local / Network Folder & Excel/CSV Spreadsheet Sources (On-Demand Read)
+# ==============================================================================
+
+
+class SpreadsheetInspectRequest(BaseModel):
+    path: str = Field(..., min_length=2, max_length=1024)
+    sample_file_name: Optional[str] = None
+    sheet_name: Optional[str] = None
+    header_row_index: Optional[int] = Field(None, ge=1, le=200)
+    code_column: Optional[str] = None
+    description_column: Optional[str] = None
+    table_column: Optional[str] = None
+    start_date_column: Optional[str] = None
+    end_date_column: Optional[str] = None
+
+
+class SpreadsheetSourceCreateRequest(BaseModel):
+    name: str = Field(..., min_length=2, max_length=255)
+    operator_ans_code: Optional[str] = Field(None, max_length=16)
+    default_table_code: str = Field("*", max_length=16)
+    path: str = Field(..., min_length=2, max_length=1024)
+    sheet_name: Optional[str] = None
+    header_row_index: Optional[int] = Field(None, ge=1, le=200)
+    code_column: Optional[str] = None
+    description_column: Optional[str] = None
+    table_column: Optional[str] = None
+    start_date_column: Optional[str] = None
+    end_date_column: Optional[str] = None
+
+
+class SpreadsheetSourceRead(BaseModel):
+    id: str
+    name: str
+    operator_ans_code: Optional[str] = None
+    default_table_code: str
+    path: str
+    source_kind: str
+    sheet_name: Optional[str] = None
+    header_row_index: Optional[int] = None
+    code_column: Optional[str] = None
+    description_column: Optional[str] = None
+    table_column: Optional[str] = None
+    start_date_column: Optional[str] = None
+    end_date_column: Optional[str] = None
+    is_active: bool
+    created_at: datetime
+    path_available: bool = False
+    files_count: int = 0
+
+
+@router.post("/sources/inspect")
+def inspect_direct_spreadsheet_source(
+    payload: SpreadsheetInspectRequest,
+    _user: User = Depends(require_roles("ADMIN", "AUDITOR", "FATURISTA")),
+) -> dict:
+    """Inspect a local/network folder or Excel/CSV file, auto-detect layout, and return preview rows."""
+    try:
+        return inspect_spreadsheet_path(
+            payload.path,
+            sample_file_name=payload.sample_file_name,
+            sheet_name=payload.sheet_name,
+            header_row_index=payload.header_row_index,
+            code_column=payload.code_column,
+            description_column=payload.description_column,
+            table_column=payload.table_column,
+            start_date_column=payload.start_date_column,
+            end_date_column=payload.end_date_column,
+        )
+    except (FileNotFoundError, ValueError) as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Não foi possível ler a planilha/pasta informada: {exc}",
+        ) from exc
+
+
+@router.get("/sources", response_model=List[SpreadsheetSourceRead])
+def list_direct_spreadsheet_sources(
+    _user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> List[SpreadsheetSourceRead]:
+    rows = (
+        db.query(OperatorSpreadsheetSource)
+        .filter(OperatorSpreadsheetSource.is_active.is_(True))
+        .order_by(OperatorSpreadsheetSource.created_at.desc())
+        .all()
+    )
+    out: List[SpreadsheetSourceRead] = []
+    for r in rows:
+        available = False
+        files_count = 0
+        try:
+            _, files = resolve_files_for_path(r.path)
+            available = True
+            files_count = len(files)
+        except Exception:
+            available = False
+        out.append(
+            SpreadsheetSourceRead(
+                id=r.id,
+                name=r.name,
+                operator_ans_code=r.operator_ans_code,
+                default_table_code=r.default_table_code,
+                path=r.path,
+                source_kind=r.source_kind,
+                sheet_name=r.sheet_name,
+                header_row_index=r.header_row_index,
+                code_column=r.code_column,
+                description_column=r.description_column,
+                table_column=r.table_column,
+                start_date_column=r.start_date_column,
+                end_date_column=r.end_date_column,
+                is_active=r.is_active,
+                created_at=r.created_at,
+                path_available=available,
+                files_count=files_count,
+            )
+        )
+    return out
+
+
+@router.post("/sources", response_model=SpreadsheetSourceRead, status_code=status.HTTP_201_CREATED)
+def create_direct_spreadsheet_source(
+    payload: SpreadsheetSourceCreateRequest,
+    request: Request,
+    current_user: User = Depends(require_roles("ADMIN", "AUDITOR", "FATURISTA")),
+    db: Session = Depends(get_db),
+) -> SpreadsheetSourceRead:
+    clean_path = payload.path.strip().strip('"').strip("'")
+    try:
+        kind, files = resolve_files_for_path(clean_path)
+    except (FileNotFoundError, ValueError) as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    clean_ans = _clean_ans_code(payload.operator_ans_code)
+    default_tab = payload.default_table_code.strip() or "*"
+    if default_tab != "*":
+        norm = normalize_table_code(default_tab)
+        if norm is None:
+            raise HTTPException(status_code=400, detail=f"Tabela padrão inválida: '{default_tab}'.")
+        default_tab = format_display_table_code(norm)
+
+    row = OperatorSpreadsheetSource(
+        name=payload.name.strip(),
+        operator_ans_code=clean_ans,
+        default_table_code=default_tab,
+        path=clean_path,
+        source_kind=kind,
+        sheet_name=(payload.sheet_name or "").strip() or None,
+        header_row_index=payload.header_row_index,
+        code_column=(payload.code_column or "").strip() or None,
+        description_column=(payload.description_column or "").strip() or None,
+        table_column=(payload.table_column or "").strip() or None,
+        start_date_column=(payload.start_date_column or "").strip() or None,
+        end_date_column=(payload.end_date_column or "").strip() or None,
+        is_active=True,
+        created_by_id=current_user.id,
+    )
+    db.add(row)
+    db.flush()
+
+    record_audit_event(
+        db,
+        action="SPREADSHEET_SOURCE_CREATED",
+        resource_type="OPERATOR_SPREADSHEET_SOURCE",
+        resource_id=row.id,
+        user=current_user,
+        ip_address=get_client_ip(request),
+        details={
+            "name": row.name,
+            "operator_ans_code": row.operator_ans_code,
+            "path": row.path,
+            "source_kind": kind,
+            "files_count": len(files),
+        },
+        commit=False,
+    )
+    db.commit()
+    db.refresh(row)
+
+    return SpreadsheetSourceRead(
+        id=row.id,
+        name=row.name,
+        operator_ans_code=row.operator_ans_code,
+        default_table_code=row.default_table_code,
+        path=row.path,
+        source_kind=row.source_kind,
+        sheet_name=row.sheet_name,
+        header_row_index=row.header_row_index,
+        code_column=row.code_column,
+        description_column=row.description_column,
+        table_column=row.table_column,
+        start_date_column=row.start_date_column,
+        end_date_column=row.end_date_column,
+        is_active=row.is_active,
+        created_at=row.created_at,
+        path_available=True,
+        files_count=len(files),
+    )
+
+
+@router.delete("/sources/{source_id}")
+def delete_direct_spreadsheet_source(
+    source_id: str,
+    request: Request,
+    current_user: User = Depends(require_roles("ADMIN", "AUDITOR", "FATURISTA")),
+    db: Session = Depends(get_db),
+) -> dict:
+    row = (
+        db.query(OperatorSpreadsheetSource)
+        .filter(OperatorSpreadsheetSource.id == source_id)
+        .first()
+    )
+    if not row:
+        raise HTTPException(status_code=404, detail="Fonte de planilha não encontrada.")
+    row.is_active = False
+    record_audit_event(
+        db,
+        action="SPREADSHEET_SOURCE_DELETED",
+        resource_type="OPERATOR_SPREADSHEET_SOURCE",
+        resource_id=row.id,
+        user=current_user,
+        ip_address=get_client_ip(request),
+        details={"name": row.name, "path": row.path},
+        commit=False,
+    )
+    db.commit()
+    return {"message": "Direcionamento de pasta/planilha removido com sucesso."}
