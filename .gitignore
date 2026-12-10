@@ -20,6 +20,8 @@ backend/storage/ans_staging/*
 !backend/storage/ans_staging/.gitkeep
 backend/storage/exports/*
 !backend/storage/exports/.gitkeep
+backend/storage/.local_vault_key
+backend/catalog_data/official_downloads/tuss_conceitos_*.zip
 
 # Environment variables & Secrets
 .env
