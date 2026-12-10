@@ -69,6 +69,21 @@ class DetectedMetadataDTO:
 
 
 @dataclass
+class CodeDivergenceDTO:
+    table_code: str
+    divergence_type: str  # DESCRIPTION_MISMATCH | CODE_NOT_FOUND | CODE_EXPIRED
+    xml_code: str
+    xml_description: Optional[str] = None
+    suggested_code: Optional[str] = None
+    suggested_description: Optional[str] = None
+    suggested_source: Optional[str] = None
+    similarity_score: int = 0
+    guide_number: Optional[str] = None
+    xml_line: Optional[int] = None
+    operator_ans_code: Optional[str] = None
+
+
+@dataclass
 class ValidationOutcomeDTO:
     encoding_detected: str
     metadata: DetectedMetadataDTO
@@ -79,5 +94,6 @@ class ValidationOutcomeDTO:
     calculated_total_value: Optional[Decimal]
     guides: List[GuideSummaryDTO] = field(default_factory=list)
     findings: List[FindingDTO] = field(default_factory=list)
+    divergences: List[CodeDivergenceDTO] = field(default_factory=list)
     suggested_xml_bytes: Optional[bytes] = None
     suggested_changes_summary: List[Dict[str, str]] = field(default_factory=list)

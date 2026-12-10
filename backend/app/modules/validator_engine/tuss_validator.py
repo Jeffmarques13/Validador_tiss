@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import difflib
 import re
+import unicodedata
 from datetime import date
 from typing import Optional
 
@@ -15,11 +17,22 @@ from app.modules.catalog.spreadsheet_engine import (
     resolve_files_for_path,
 )
 from app.modules.validator_engine.detector import local_name
-from app.modules.validator_engine.domain import DetectedMetadataDTO, FindingDTO, SeverityType
+from app.modules.validator_engine.domain import (
+    CodeDivergenceDTO,
+    DetectedMetadataDTO,
+    FindingDTO,
+    SeverityType,
+)
 from app.modules.validator_engine.parser import ParsedXmlDocument
 
 PROCEDURE_CODE_TAG = "codigoProcedimento"
+PROCEDURE_DESC_TAG = "descricaoProcedimento"
 TABLE_CODE_TAG = "codigoTabela"
+DESCRIPTION_MISMATCH_THRESHOLD = 45
+STOP_WORDS = {
+    "de", "da", "do", "das", "dos", "em", "na", "no", "nas", "nos", "para", "por",
+    "com", "sem", "ou", "e", "a", "o", "as", "os", "um", "uma", "ao", "aos", "pelo", "pela",
+}
 SERVICE_DATE_TAGS = {
     "dataRealizacao",
     "dataExecucao",
@@ -82,6 +95,97 @@ def _service_date(procedure: etree._Element) -> tuple[Optional[date], bool]:
                     return None, False
         element = element.getparent()
     return None, True
+
+
+def _norm_desc(text: Optional[str]) -> str:
+    if not text:
+        return ""
+    n = unicodedata.normalize("NFKD", text)
+    n = "".join(ch for ch in n if not unicodedata.combining(ch))
+    n = re.sub(r"[^a-zA-Z0-9\s]", " ", n).lower()
+    return " ".join(n.split())
+
+
+def _significant_tokens(text: str) -> list[str]:
+    return [t for t in _norm_desc(text).split() if len(t) >= 3 and t not in STOP_WORDS]
+
+
+def _description_similarity_pct(a: Optional[str], b: Optional[str]) -> int:
+    na, nb = _norm_desc(a), _norm_desc(b)
+    if not na or not nb:
+        return 100
+    if na == nb or na in nb or nb in na:
+        return 100
+    seq_ratio = difflib.SequenceMatcher(None, na, nb).ratio()
+    ta = set(_significant_tokens(na))
+    tb = set(_significant_tokens(nb))
+    if ta and tb:
+        overlap = len(ta & tb) / min(len(ta), len(tb))
+        score = max(seq_ratio, (seq_ratio * 0.4) + (overlap * 0.6))
+    else:
+        score = seq_ratio
+    return int(round(score * 100))
+
+
+def _extract_sibling_description(parent: etree._Element) -> Optional[str]:
+    for child in parent:
+        if local_name(child) == PROCEDURE_DESC_TAG and child.text and child.text.strip():
+            return child.text.strip()
+    return None
+
+
+def _suggest_by_description(
+    db: Session,
+    table_code: str,
+    competence_version: Optional[str],
+    xml_desc: Optional[str],
+    cache: dict[tuple[str, str], tuple[Optional[str], Optional[str], Optional[str], int]],
+) -> tuple[Optional[str], Optional[str], Optional[str], int]:
+    """Find best matching active TUSS term by description tokens (cached per table+desc)."""
+    if not xml_desc or len(xml_desc.strip()) < 4 or not competence_version:
+        return None, None, None, 0
+
+    norm_key = (table_code, _norm_desc(xml_desc))
+    if norm_key in cache:
+        return cache[norm_key]
+
+    tokens = sorted(set(_significant_tokens(xml_desc)), key=len, reverse=True)
+    if not tokens:
+        cache[norm_key] = (None, None, None, 0)
+        return cache[norm_key]
+
+    # Query using up to 2 longest tokens for fast indexed/narrow scan
+    q = db.query(TussTerm).filter(
+        TussTerm.table_code == table_code,
+        TussTerm.competence_version == competence_version,
+        TussTerm.end_validity.is_(None),
+        TussTerm.description.ilike(f"%{tokens[0]}%"),
+    )
+    if len(tokens) >= 2:
+        q2 = q.filter(TussTerm.description.ilike(f"%{tokens[1]}%"))
+        candidates = q2.limit(40).all()
+        if not candidates:
+            candidates = q.limit(40).all()
+    else:
+        candidates = q.limit(40).all()
+
+    best_code: Optional[str] = None
+    best_desc: Optional[str] = None
+    best_score = 0
+    for cand in candidates:
+        sc = _description_similarity_pct(xml_desc, cand.description)
+        if sc > best_score:
+            best_score = sc
+            best_code = cand.term_code
+            best_desc = cand.description
+
+    if best_score >= 45 and best_code:
+        result = (best_code, best_desc, f"TUSS ANS {table_code} ({competence_version})", best_score)
+    else:
+        result = (None, None, None, 0)
+
+    cache[norm_key] = result
+    return result
 
 
 def _finding(
@@ -270,6 +374,8 @@ def validate_tuss_terms(
         return {"findings": [], "check_incomplete": False}
 
     findings: list[FindingDTO] = []
+    divergences: list[CodeDivergenceDTO] = []
+    desc_suggestion_cache: dict[tuple[str, str], tuple[Optional[str], Optional[str], Optional[str], int]] = {}
     incomplete = False
     missing_catalog_tables: dict[str, tuple[int, Optional[int]]] = {}
     proprietary_unregistered_tables: dict[str, tuple[int, Optional[int]]] = {}
@@ -366,6 +472,7 @@ def validate_tuss_terms(
         table_code = normalized_table_code
         parent_tag = local_name(procedure)
         guide_num = _extract_guide_number(procedure)
+        xml_desc = _extract_sibling_description(procedure)
 
         # 1. Tabelas Próprias da ANS (00, 90, 98, 99) — nunca reprovam por catálogo ausente
         if table_code in PROPRIETARY_TABLE_LABELS:
@@ -490,6 +597,24 @@ def validate_tuss_terms(
                     custom_exception_matched_count += 1
                 continue
 
+            sugg_code, sugg_desc, sugg_src, sugg_score = _suggest_by_description(
+                db, table_code, metadata.version_competence, xml_desc, desc_suggestion_cache
+            )
+            divergences.append(
+                CodeDivergenceDTO(
+                    table_code=table_code,
+                    divergence_type="CODE_NOT_FOUND",
+                    xml_code=raw_code,
+                    xml_description=xml_desc,
+                    suggested_code=sugg_code,
+                    suggested_description=sugg_desc,
+                    suggested_source=sugg_src,
+                    similarity_score=sugg_score,
+                    guide_number=guide_num,
+                    xml_line=code_element.sourceline,
+                    operator_ans_code=operator_ans,
+                )
+            )
             findings.append(
                 _finding(
                     code="TUSS-001",
@@ -505,13 +630,58 @@ def validate_tuss_terms(
                     parent_tag=parent_tag,
                     guide_number=guide_num,
                     suggested_fix=(
-                        f"Se o código {raw_code} for autorizado em contrato pela operadora"
-                        + (f" (ANS {operator_ans})" if operator_ans else "")
-                        + f", cadastre-o em 'Catálogo → Códigos Próprios / Exceções' na tabela {table_code}; caso contrário, substitua pelo código TUSS oficial."
+                        (
+                            f"Sugestão encontrada pela descrição: código {sugg_code} ({sugg_desc}) [{sugg_score}%]. "
+                            "Revise na aba 'Revisão Código × Descrição' para aceitar ou rejeitar o ajuste."
+                        )
+                        if sugg_code
+                        else (
+                            f"Se o código {raw_code} for autorizado em contrato pela operadora"
+                            + (f" (ANS {operator_ans})" if operator_ans else "")
+                            + f", cadastre-o em 'Catálogo → Códigos Próprios / Exceções' na tabela {table_code}; caso contrário, substitua pelo código TUSS oficial."
+                        )
                     ),
                 )
             )
             continue
+
+        # Comparação Código × Descrição (quando código existe na TUSS oficial)
+        if xml_desc and len(xml_desc) >= 5 and term.description:
+            sim_pct = _description_similarity_pct(xml_desc, term.description)
+            if sim_pct < DESCRIPTION_MISMATCH_THRESHOLD:
+                divergences.append(
+                    CodeDivergenceDTO(
+                        table_code=table_code,
+                        divergence_type="DESCRIPTION_MISMATCH",
+                        xml_code=raw_code,
+                        xml_description=xml_desc,
+                        suggested_code=raw_code,
+                        suggested_description=term.description,
+                        suggested_source=f"TUSS ANS {table_code} ({metadata.version_competence})",
+                        similarity_score=sim_pct,
+                        guide_number=guide_num,
+                        xml_line=code_element.sourceline,
+                        operator_ans_code=operator_ans,
+                    )
+                )
+                findings.append(
+                    _finding(
+                        code="TUSS-DESC-001",
+                        severity="ALERTA",
+                        description=(
+                            f"Divergência de descrição para o código {raw_code} (tabela {table_code}): "
+                            f"XML informa '{xml_desc[:70]}', mas a TUSS oficial descreve '{term.description[:70]}' "
+                            f"(similaridade {sim_pct}%)."
+                        ),
+                        version=metadata.version_competence,
+                        xml_line=code_element.sourceline,
+                        procedure_code=raw_code,
+                        parent_tag=parent_tag,
+                        guide_number=guide_num,
+                        explanation="A descrição enviada no XML difere substancialmente da nomenclatura oficial do código TUSS, indicando possível troca de código no ERP.",
+                        suggested_fix="Abra a aba 'Revisão Código × Descrição' para aceitar o ajuste ou rejeitar e enviar solicitação de correção ao TI/Cadastro.",
+                    )
+                )
 
         service_date, date_well_formed = _service_date(procedure)
         if not date_well_formed:
@@ -549,6 +719,24 @@ def validate_tuss_terms(
             (term.start_validity is not None and service_date < term.start_validity)
             or (term.end_validity is not None and service_date > term.end_validity)
         ):
+            sugg_code, sugg_desc, sugg_src, sugg_score = _suggest_by_description(
+                db, table_code, metadata.version_competence, xml_desc or term.description, desc_suggestion_cache
+            )
+            divergences.append(
+                CodeDivergenceDTO(
+                    table_code=table_code,
+                    divergence_type="CODE_EXPIRED",
+                    xml_code=raw_code,
+                    xml_description=xml_desc or term.description,
+                    suggested_code=sugg_code,
+                    suggested_description=sugg_desc,
+                    suggested_source=sugg_src,
+                    similarity_score=sugg_score,
+                    guide_number=guide_num,
+                    xml_line=code_element.sourceline,
+                    operator_ans_code=operator_ans,
+                )
+            )
             findings.append(
                 _finding(
                     code="TUSS-004",
@@ -630,6 +818,7 @@ def validate_tuss_terms(
 
     return {
         "findings": findings,
+        "divergences": divergences,
         "tuss_competence_used": (
             sorted({table.version_competence for table in active_tables.values()})[-1]
             if active_tables

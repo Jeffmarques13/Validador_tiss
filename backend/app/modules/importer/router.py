@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 from app.core.security import compute_sha256
 from app.db.models import (
     AnsOperator,
+    CodeDivergenceAdjustment,
     User,
     ValidationBatch,
     ValidationFinding,
@@ -244,6 +245,27 @@ def _process_single_xml_entry(
                 explanation=f.explanation,
                 suggested_fix=f.suggested_fix,
                 normative_reference=f.normative_reference,
+            )
+        )
+
+    for d in outcome.divergences:
+        db.add(
+            CodeDivergenceAdjustment(
+                job_id=job.id,
+                operator_ans_code=d.operator_ans_code,
+                guide_number=d.guide_number,
+                xml_line=d.xml_line,
+                table_code=d.table_code,
+                divergence_type=d.divergence_type,
+                xml_code=d.xml_code,
+                xml_description=d.xml_description,
+                suggested_code=d.suggested_code,
+                suggested_description=d.suggested_description,
+                suggested_source=d.suggested_source,
+                similarity_score=d.similarity_score,
+                decision="PENDING",
+                final_code=d.suggested_code or d.xml_code,
+                final_description=d.suggested_description or d.xml_description,
             )
         )
 
@@ -661,6 +683,7 @@ def revalidate_existing_job(
     previous_status = job.status
     db.query(ValidationFinding).filter(ValidationFinding.job_id == job.id).delete()
     db.query(ValidationGuideSummary).filter(ValidationGuideSummary.job_id == job.id).delete()
+    db.query(CodeDivergenceAdjustment).filter(CodeDivergenceAdjustment.job_id == job.id).delete()
 
     crit_cnt = sum(1 for f in outcome.findings if f.severity == "ERRO_CRITICO")
     struct_cnt = sum(1 for f in outcome.findings if f.severity == "ERRO_ESTRUTURAL")
@@ -728,6 +751,27 @@ def revalidate_existing_job(
                 explanation=f.explanation,
                 suggested_fix=f.suggested_fix,
                 normative_reference=f.normative_reference,
+            )
+        )
+
+    for d in outcome.divergences:
+        db.add(
+            CodeDivergenceAdjustment(
+                job_id=job.id,
+                operator_ans_code=d.operator_ans_code,
+                guide_number=d.guide_number,
+                xml_line=d.xml_line,
+                table_code=d.table_code,
+                divergence_type=d.divergence_type,
+                xml_code=d.xml_code,
+                xml_description=d.xml_description,
+                suggested_code=d.suggested_code,
+                suggested_description=d.suggested_description,
+                suggested_source=d.suggested_source,
+                similarity_score=d.similarity_score,
+                decision="PENDING",
+                final_code=d.suggested_code or d.xml_code,
+                final_description=d.suggested_description or d.xml_description,
             )
         )
 

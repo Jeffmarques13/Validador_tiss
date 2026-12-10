@@ -401,3 +401,61 @@ class OperatorSpreadsheetSource(Base):
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, index=True)
     created_by_id: Mapped[Optional[str]] = mapped_column(String(36), ForeignKey("users.id"), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_utcnow)
+
+
+class CodeDivergenceAdjustment(Base):
+    """Detected Code x Description mismatch or missing/expired code suggestion for user review & ERP correction."""
+
+    __tablename__ = "code_divergence_adjustments"
+    __table_args__ = (
+        Index("ix_adj_job_decision", "job_id", "decision"),
+        Index("ix_adj_queue", "decision", "email_sent_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    job_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("validation_jobs.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    operator_ans_code: Mapped[Optional[str]] = mapped_column(String(16), nullable=True, index=True)
+    guide_number: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    xml_line: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    table_code: Mapped[str] = mapped_column(String(16), nullable=False)
+    divergence_type: Mapped[str] = mapped_column(String(32), nullable=False)  # DESCRIPTION_MISMATCH | CODE_NOT_FOUND | CODE_EXPIRED
+    xml_code: Mapped[str] = mapped_column(String(32), nullable=False)
+    xml_description: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    suggested_code: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
+    suggested_description: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    suggested_source: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    similarity_score: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+
+    decision: Mapped[str] = mapped_column(String(16), nullable=False, default="PENDING", index=True)  # PENDING | ACCEPTED | REJECTED
+    final_code: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
+    final_description: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    justification: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    decided_by_id: Mapped[Optional[str]] = mapped_column(String(36), ForeignKey("users.id"), nullable=True)
+    decided_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    email_sent_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
+    email_recipients: Mapped[Optional[str]] = mapped_column(String(512), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_utcnow)
+
+
+class SmtpNotificationConfig(Base):
+    """Corporate SMTP configuration for sending LGPD-safe ERP code correction requests."""
+
+    __tablename__ = "smtp_notification_configs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    smtp_host: Mapped[str] = mapped_column(String(255), nullable=False, default="")
+    smtp_port: Mapped[int] = mapped_column(Integer, nullable=False, default=587)
+    use_tls: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    username: Mapped[str] = mapped_column(String(255), nullable=False, default="")
+    encrypted_password: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    sender_email: Mapped[str] = mapped_column(String(255), nullable=False, default="")
+    default_recipients: Mapped[str] = mapped_column(String(1024), nullable=False, default="")
+    default_subject_prefix: Mapped[str] = mapped_column(
+        String(128), nullable=False, default="[Validador TISS] Solicitação de Correção de Códigos no ERP"
+    )
+    updated_by_id: Mapped[Optional[str]] = mapped_column(String(36), ForeignKey("users.id"), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_utcnow)

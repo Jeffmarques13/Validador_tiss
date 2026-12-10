@@ -14,6 +14,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { apiDownloadBlob, apiRequest } from '../api/client';
+import { CodeDivergenceReviewTab } from '../components/CodeDivergenceReviewTab';
 import type { ValidationFinding, ValidationJobDetail } from '../types';
 
 interface XmlViewData {
@@ -48,7 +49,7 @@ export const ValidationDetailPage: React.FC<{ exportsEnabled?: boolean }> = ({
   const [revalidateMsg, setRevalidateMsg] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const [activeTab, setActiveTab] = useState<'findings' | 'guides' | 'xml'>('findings');
+  const [activeTab, setActiveTab] = useState<'findings' | 'review' | 'guides' | 'xml'>('findings');
   const [severityFilter, setSeverityFilter] = useState<string>('ALL');
   const [searchTerm, setSearchTerm] = useState<string>('');
 
@@ -461,6 +462,17 @@ export const ValidationDetailPage: React.FC<{ exportsEnabled?: boolean }> = ({
           </button>
           <button
             type="button"
+            onClick={() => setActiveTab('review')}
+            className={`py-3.5 text-sm font-semibold border-b-2 transition-colors ${
+              activeTab === 'review'
+                ? 'border-brand-600 text-brand-700'
+                : 'border-transparent text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            Revisão Código × Descrição & E-mail ERP
+          </button>
+          <button
+            type="button"
             onClick={() => setActiveTab('guides')}
             className={`py-3.5 text-sm font-semibold border-b-2 transition-colors ${
               activeTab === 'guides'
@@ -605,6 +617,15 @@ export const ValidationDetailPage: React.FC<{ exportsEnabled?: boolean }> = ({
               )}
             </div>
           </div>
+        )}
+
+        {/* Tab 1.5: Code x Description Divergence Review */}
+        {activeTab === 'review' && (
+          <CodeDivergenceReviewTab
+            jobId={job.id}
+            onJumpToLine={(line) => void jumpToXmlLine(line)}
+            onCopyGenerated={() => void loadDetail()}
+          />
         )}
 
         {/* Tab 2: Guides Table */}

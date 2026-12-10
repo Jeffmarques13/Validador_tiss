@@ -129,6 +129,7 @@ def run_validation_pipeline(
     meta = detect_tiss_metadata(doc.root)
     findings: List[FindingDTO] = []
     guides: List[GuideSummaryDTO] = []
+    divergences = []
     schema_version_used: Optional[str] = None
     tuss_competence_used: Optional[str] = None
     calculated_total_value = meta.informed_total_value
@@ -201,6 +202,8 @@ def run_validation_pipeline(
             step_res = step_fn(doc, meta, db)
             if step_res.get("findings"):
                 findings.extend(step_res["findings"])
+            if step_res.get("divergences"):
+                divergences.extend(step_res["divergences"])
             if step_res.get("guides"):
                 guides = step_res["guides"]
             if step_res.get("schema_version_used"):
@@ -271,6 +274,7 @@ def run_validation_pipeline(
         calculated_total_value=calculated_total_value,
         guides=guides,
         findings=findings,
+        divergences=divergences,
         suggested_xml_bytes=suggested_xml_bytes,
         suggested_changes_summary=suggested_changes_summary,
     )

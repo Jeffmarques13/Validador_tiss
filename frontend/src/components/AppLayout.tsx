@@ -7,6 +7,7 @@ import {
   LayoutDashboard,
   Lock,
   LogOut,
+  MailCheck,
   Menu,
   RefreshCw,
   ShieldCheck,
@@ -43,6 +44,11 @@ export const NAV_ITEMS: NavItemConfig[] = [
     to: '/catalogo',
     label: 'Versões & Tabelas TUSS',
     icon: <BookOpen className="w-5 h-5" />,
+  },
+  {
+    to: '/correcoes-erp',
+    label: 'Correções ERP & E-mail',
+    icon: <MailCheck className="w-5 h-5" />,
   },
   {
     to: '/central-ans',
