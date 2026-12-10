@@ -179,14 +179,18 @@ export const UsersAndSessionsPage: React.FC = () => {
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-slate-600 mb-1">
-                    Senha Inicial (mín. 10 caracteres, forte)
+                    Senha Inicial (apenas 6 a 8 dígitos numéricos)
                   </label>
                   <input
                     type="password"
                     required
+                    inputMode="numeric"
+                    minLength={6}
+                    maxLength={8}
+                    pattern="\d{6,8}"
                     value={newPassword}
-                    onChange={(e) => setNewPassword(e.target.value)}
-                    placeholder="Ex: Faturamento@2026!"
+                    onChange={(e) => setNewPassword(e.target.value.replace(/\D/g, '').slice(0, 8))}
+                    placeholder="Ex: 123456"
                     className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm"
                   />
                 </div>
@@ -282,13 +286,18 @@ export const UsersAndSessionsPage: React.FC = () => {
             </div>
             <div>
               <label className="block text-xs font-semibold text-slate-600 mb-1">
-                Nova Senha Forte
+                Nova Senha (apenas 6 a 8 dígitos numéricos)
               </label>
               <input
                 type="password"
                 required
+                inputMode="numeric"
+                minLength={6}
+                maxLength={8}
+                pattern="\d{6,8}"
                 value={nextPwd}
-                onChange={(e) => setNextPwd(e.target.value)}
+                onChange={(e) => setNextPwd(e.target.value.replace(/\D/g, '').slice(0, 8))}
+                placeholder="Ex: 12345678"
                 className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm"
               />
             </div>

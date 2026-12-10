@@ -48,7 +48,7 @@ class TokenResponse(BaseModel):
 class UserCreateRequest(BaseModel):
     email: CorporateEmail
     full_name: str = Field(..., min_length=2, max_length=255)
-    password: str = Field(..., min_length=10, max_length=128)
+    password: str = Field(..., min_length=6, max_length=8, pattern=r"^\d{6,8}$")
     role: RoleType = "FATURISTA"
 
 
@@ -56,12 +56,12 @@ class UserUpdateRequest(BaseModel):
     full_name: Optional[str] = Field(None, min_length=2, max_length=255)
     role: Optional[RoleType] = None
     is_active: Optional[bool] = None
-    reset_password: Optional[str] = Field(None, min_length=10, max_length=128)
+    reset_password: Optional[str] = Field(None, min_length=6, max_length=8, pattern=r"^\d{6,8}$")
 
 
 class ChangePasswordRequest(BaseModel):
     current_password: str
-    new_password: str = Field(..., min_length=10, max_length=128)
+    new_password: str = Field(..., min_length=6, max_length=8, pattern=r"^\d{6,8}$")
 
 
 class SessionRead(BaseModel):

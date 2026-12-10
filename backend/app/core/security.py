@@ -33,16 +33,8 @@ def verify_password(plain_password: str, password_hash: str) -> bool:
 
 
 def validate_password_strength(password: str) -> Tuple[bool, str]:
-    if len(password) < 10:
-        return False, "A senha deve possuir no mínimo 10 caracteres."
-    if not re.search(r"[A-Z]", password):
-        return False, "A senha deve conter pelo menos uma letra maiúscula."
-    if not re.search(r"[a-z]", password):
-        return False, "A senha deve conter pelo menos uma letra minúscula."
-    if not re.search(r"\d", password):
-        return False, "A senha deve conter pelo menos um número."
-    if not re.search(r"[^A-Za-z0-9]", password):
-        return False, "A senha deve conter pelo menos um caractere especial."
+    if not re.fullmatch(r"\d{6,8}", password):
+        return False, "A senha deve conter apenas números, de 6 a 8 dígitos."
     return True, ""
 
 

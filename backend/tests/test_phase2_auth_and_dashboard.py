@@ -37,14 +37,27 @@ def test_login_rbac_and_session_revocation(client: TestClient):
     token = login_res.json()["access_token"]
     headers = {"Authorization": f"Bearer {token}"}
 
-    # Create FATURISTA user
+    # Reject password outside 6-8 numeric digits
+    bad_pwd = client.post(
+        "/api/auth/users",
+        headers=headers,
+        json={
+            "email": "invalido@hospital.local",
+            "full_name": "Teste Invalido",
+            "password": "12345",
+            "role": "FATURISTA",
+        },
+    )
+    assert bad_pwd.status_code == 422
+
+    # Create FATURISTA user with 6-8 digit numeric password
     create_res = client.post(
         "/api/auth/users",
         headers=headers,
         json={
             "email": "faturista@hospital.local",
             "full_name": "Analista de Faturamento",
-            "password": "Fatura@2026!Hospital",
+            "password": "202612",
             "role": "FATURISTA",
         },
     )
@@ -53,7 +66,7 @@ def test_login_rbac_and_session_revocation(client: TestClient):
     # Login as FATURISTA and verify RBAC blocks user management
     fat_login = client.post(
         "/api/auth/login",
-        json={"email": "faturista@hospital.local", "password": "Fatura@2026!Hospital"},
+        json={"email": "faturista@hospital.local", "password": "202612"},
     )
     assert fat_login.status_code == 200
     fat_headers = {"Authorization": f"Bearer {fat_login.json()['access_token']}"}

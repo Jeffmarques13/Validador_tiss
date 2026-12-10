@@ -95,7 +95,7 @@ def test_report_rejects_unknown_format_and_hides_other_users_jobs(
         json={
             "email": "report-reader@hospital.local",
             "full_name": "Leitor de Relatórios",
-            "password": "Leitor@2026!Hospital",
+            "password": "654321",
             "role": "LEITOR",
         },
     )
@@ -104,7 +104,7 @@ def test_report_rejects_unknown_format_and_hides_other_users_jobs(
         "/api/auth/login",
         json={
             "email": "report-reader@hospital.local",
-            "password": "Leitor@2026!Hospital",
+            "password": "654321",
         },
     )
     reader_headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
